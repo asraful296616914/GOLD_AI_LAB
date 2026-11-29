@@ -25,13 +25,11 @@ EXPIRIES = (1, 2, 3)  # in M5 candles -> 5, 10 and 15 minutes
 WINDOW = 300
 MIN_BARS = 60
 
-MIN_WIN = float(os.getenv("BINARY_MIN_WIN", "60"))        # backtest win rate must be ABOVE this (%)
-MIN_TRADES = int(os.getenv("BINARY_MIN_TRADES", "50"))    # minimum decided trades in the backtest
-BT_DAYS = int(os.getenv("BINARY_BACKTEST_DAYS", "30"))
-BT_HOURS = max(1.0, float(os.getenv("BINARY_BACKTEST_HOURS", "12")))
 AUTO = os.getenv("BINARY_AUTO", "1") == "1"
-REQUIRE_OOS = os.getenv("BINARY_REQUIRE_OOS", "0") == "1"  # also require the last 30% of trades to be above MIN_WIN
-ALL_SIGNALS = os.getenv("BINARY_ALL_SIGNALS", "1") == "1"  # every approved strategy sends its own signal (0 = only the best one)
+# No backtests: every strategy that fires sends its signal (5 / 10 / 15 minutes). The signal shows the strategy's own LIVE record.
+# Optional filter (off by default): skip a strategy once it has >= MIN_LIVE_TRADES finished live trades and a win rate below MIN_LIVE_WIN.
+MIN_LIVE_WIN = float(os.getenv("BINARY_MIN_LIVE_WIN", "0"))
+MIN_LIVE_TRADES = int(os.getenv("BINARY_MIN_LIVE_TRADES", "20"))
 TZ_OFFSET_H = 6  # Bangladesh time, used only for display
 
 # Trading window in UTC. Asia session (and the quiet Sydney hours) are skipped:
@@ -40,7 +38,6 @@ _start, _end = os.getenv("BINARY_SESSION_UTC", "7-21").split("-")
 SESSION_START, SESSION_END = int(_start), int(_end)
 
 DDL = [
-    "CREATE TABLE IF NOT EXISTS binary_backtest (id BIGSERIAL PRIMARY KEY, created_at BIGINT NOT NULL, result TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS binary_signals ("
     "id BIGSERIAL PRIMARY KEY, created_at BIGINT NOT NULL, pair TEXT NOT NULL, strategy TEXT NOT NULL, "
     "direction TEXT NOT NULL, expiry_min INTEGER NOT NULL, candle_time BIGINT NOT NULL, entry_time BIGINT NOT NULL, "
@@ -51,10 +48,7 @@ DDL = [
     "CREATE UNIQUE INDEX IF NOT EXISTS binary_signals_unique ON binary_signals (pair, candle_time, strategy, expiry_min)",
 ]
 
-STATE = {"status": "idle", "progress": 0, "pair": None, "started_at": None, "finished_at": None, "error": None}
 SCAN = {"last_run": None, "last_result": None, "last_error": None}
-APPROVED = {}   # (pair, strategy, expiry_min) -> backtest row
-LAST_RESULT = {"data": None}
 SYMBOLS = {}
 SCAN_LOCK = asyncio.Lock()
 
@@ -245,149 +239,6 @@ def gather(m, sg, window, htf_window, atr):
     return out
 
 
-# ---------------------------------------------------------------- backtest
-def simulate_pair(m, sg, base, htf):
-    """Binary rule: enter at the close of the signal candle, win if price is on the right side at expiry."""
-    results = defaultdict(list)
-    htf_times = [c["time"] for c in htf]
-    cooldown = max(EXPIRIES)
-    last_i = {}
-    n = len(base)
-    for i in range(MIN_BARS, n - max(EXPIRIES)):
-        bar = base[i]
-        if not session_allowed(bar["time"]):
-            continue
-        window = base[max(0, i - WINDOW + 1): i + 1]
-        atr = m.calculate_atr(window)
-        if not atr:
-            continue
-        htf_end = bisect.bisect_right(htf_times, bar["time"] - (3600 - BAR_SEC))
-        htf_window = htf[max(0, htf_end - 160): htf_end] if htf else None
-        for strategy, direction in gather(m, sg, window, htf_window, atr).items():
-            if i - last_i.get(strategy, -999) < cooldown:
-                continue
-            last_i[strategy] = i
-            sign = 1 if direction == "BUY" else -1
-            for k in EXPIRIES:
-                exit_bar = base[i + k]
-                if exit_bar["time"] - bar["time"] > k * BAR_SEC:
-                    continue  # data gap (weekend / missing candles)
-                diff = exit_bar["close"] - bar["close"]
-                outcome = 0 if diff == 0 else (1 if diff * sign > 0 else -1)
-                results[(strategy, k)].append((bar["time"], outcome))
-        if i % 40 == 0:
-            time.sleep(0)
-    return results
-
-
-def summarize(pair, results):
-    rows = []
-    for (strategy, k), items in results.items():
-        decided = [x for x in items if x[1] != 0]
-        trades = len(decided)
-        if trades < 10:
-            continue
-        wins = sum(1 for x in decided if x[1] > 0)
-        win_rate = round(wins / trades * 100, 1)
-        tail = decided[int(trades * 0.7):]
-        oos_win = round(sum(1 for x in tail if x[1] > 0) / len(tail) * 100, 1) if tail else None
-        approved = trades >= MIN_TRADES and win_rate > MIN_WIN
-        if approved and REQUIRE_OOS and (oos_win is None or oos_win <= MIN_WIN):
-            approved = False
-        rows.append({
-            "pair": pair, "strategy": strategy, "expiry_min": k * 5, "trades": trades, "wins": wins,
-            "losses": trades - wins, "draws": len(items) - trades, "win_rate": win_rate,
-            "oos_trades": len(tail), "oos_win": oos_win, "approved": approved,
-        })
-    return rows
-
-
-def load_approved(result):
-    APPROVED.clear()
-    if not result:
-        return
-    for row in result.get("rows", []):
-        if row.get("approved") and row["pair"] in PAIRS:
-            APPROVED[(row["pair"], row["strategy"], row["expiry_min"])] = row
-
-
-def only_current_pairs(data):
-    """Old backtests may contain pairs that are no longer traded: drop them."""
-    data["rows"] = [r for r in data.get("rows", []) if r.get("pair") in PAIRS]
-    data["pairs"] = [p for p in data.get("pairs", []) if p.get("pair") in PAIRS]
-    data["approved"] = sum(1 for r in data["rows"] if r.get("approved"))
-    return data
-
-
-async def latest_result():
-    rows = await asyncio.to_thread(db_rows, "SELECT created_at, result FROM binary_backtest ORDER BY id DESC LIMIT 1")
-    if not rows:
-        return None
-    try:
-        data = json.loads(rows[0]["result"])
-        data["created_at"] = int(rows[0]["created_at"])
-        return only_current_pairs(data)
-    except Exception:
-        return None
-
-
-async def run_job(days=BT_DAYS):
-    if STATE["status"] == "running":
-        return {"status": "busy"}
-    STATE.update(status="running", progress=0, pair=None, started_at=int(time.time()), error=None)
-    try:
-        m, sg = _m(), _sg()
-        await asyncio.to_thread(ensure_tables)
-        symbols = await resolve_symbols(m)
-        rows, per_pair = [], []
-        for index, pair in enumerate(PAIRS):
-            STATE["pair"] = pair
-            if not feed_ok(pair):
-                per_pair.append({"pair": pair, "error": NOTES["coming_soon"]})
-                STATE["progress"] = round((index + 1) / len(PAIRS) * 100)
-                continue
-            try:
-                base = await backtest.load_history(m, symbols[pair], BASE_TF, days)
-                try:
-                    htf = await backtest.load_history(m, symbols[pair], "60", days + 3)
-                except Exception:
-                    htf = []
-                if len(base) < 200:
-                    _, why = await probe(m, symbols[pair], BASE_TF, int(time.time()) - 3 * 86400, int(time.time()))
-                    per_pair.append({"pair": pair, "error": f"ক্যান্ডেল কম ({len(base)}টি)" + ("" if why in ("ok", "no_data") else " · " + why), "bars": len(base)})
-                    continue
-                results = await asyncio.to_thread(simulate_pair, m, sg, base, htf)
-                pair_rows = summarize(pair, results)
-                rows.extend(pair_rows)
-                per_pair.append({"pair": pair, "bars": len(base), "approved": sum(1 for r in pair_rows if r["approved"])})
-            except Exception as error:
-                logger.exception("Binary backtest failed for %s", pair)
-                per_pair.append({"pair": pair, "error": _reason(error)})
-            STATE["progress"] = round((index + 1) / len(PAIRS) * 100)
-        result = {
-            "days": days, "timeframe": "M5", "min_win": MIN_WIN, "min_trades": MIN_TRADES,
-            "session": f"{SESSION_START:02d}:00-{SESSION_END:02d}:00 UTC (Asia বাদ)",
-            "rows": rows, "pairs": per_pair, "approved": sum(1 for r in rows if r["approved"]),
-        }
-        if not any("bars" in p and "error" not in p for p in per_pair):
-            raise RuntimeError("কোনো পেয়ারের হিস্ট্রি আনা যায়নি (PYTH_API_KEY বা সিম্বল চেক করুন)")
-        await asyncio.to_thread(
-            db_exec, "INSERT INTO binary_backtest (created_at, result) VALUES (:t, :r)",
-            {"t": int(time.time()), "r": json.dumps(result)},
-        )
-        result["created_at"] = int(time.time())
-        LAST_RESULT["data"] = result
-        load_approved(result)
-        STATE.update(status="done", progress=100, pair=None, finished_at=int(time.time()))
-        logger.info("Binary backtest done: %s approved", result["approved"])
-        return {"status": "done", "approved": result["approved"]}
-    except Exception as error:
-        logger.exception("Binary backtest failed")
-        STATE.update(status="error", error=str(error)[:200], finished_at=int(time.time()))
-        return {"status": "error", "error": STATE["error"]}
-
-
-# ---------------------------------------------------------------- telegram
 def _esc(value):
     return htmllib.escape(str(value))
 
@@ -401,10 +252,10 @@ def format_signal(row):
         f"⏱ এন্ট্রি: <b>{bd_time(row['entry_time'])}</b> (বাংলাদেশ সময়) · এক্সপায়ারি: <b>{row['expiry_min']} মিনিট</b>",
         f"💰 ক্যান্ডেল ক্লোজ: <code>{row['entry_price']:.{d}f}</code>",
         f"🧠 কৌশল: <b>{_esc(row['strategy'])}</b>",
-        f"📊 ব্যাকটেস্ট: জয় <b>{row['bt_win']}%</b> ({row['bt_trades']} ট্রেড)"
-        + (f" · শেষ অংশে {row['oos_win']}%" if row.get("oos_win") is not None else ""),
+        (f"📊 কৌশলের লাইভ রেকর্ড: জয় <b>{row['bt_win']}%</b> ({row['bt_trades']} ট্রেড)" if row.get("bt_trades")
+         else "📊 কৌশলের লাইভ রেকর্ড: নতুন (এখনো কোনো ফলাফল নেই)"),
         f"🕒 সেশন: {_esc(row['session'])}",
-        "⚠️ ব্যাকটেস্ট ভবিষ্যতের গ্যারান্টি নয়। শুধু ঝুঁকি নিতে পারেন এমন অংকে ট্রেড করুন।",
+        "⚠️ আগের ফলাফল ভবিষ্যতের গ্যারান্টি নয়। শুধু ঝুঁকি নিতে পারেন এমন অংকে ট্রেড করুন।",
     ]
     return "\n".join(lines)
 
@@ -424,7 +275,7 @@ def format_group(rows):
         return format_signal(rows[0])
     first = rows[0]
     d = decimals(first["pair"])
-    ordered = sorted(rows, key=lambda r: (r["direction"] != "BUY", -r["bt_win"], r["expiry_min"]))
+    ordered = sorted(rows, key=lambda r: (r["direction"] != "BUY", -(r["bt_win"] or 0), r["expiry_min"]))
     lines = [
         f"📣 <b>বাইনারি সিগন্যাল · {_esc(first['pair'])}</b> · M5",
         f"⏱ এন্ট্রি: <b>{bd_time(first['entry_time'])}</b> (বাংলাদেশ সময়) · ক্যান্ডেল ক্লোজ: <code>{first['entry_price']:.{d}f}</code>",
@@ -435,11 +286,14 @@ def format_group(rows):
         up = r["direction"] == "BUY"
         lines.append(
             f"{'🟢 CALL ⬆️' if up else '🔴 PUT ⬇️'} · {r['expiry_min']} মিনিট · {_esc(r['strategy'])} "
-            f"(জয় {r['bt_win']}%, {r['bt_trades']} ট্রেড)"
+            + (f"(লাইভ জয় {r['bt_win']}%, {r['bt_trades']} ট্রেড)" if r.get("bt_trades") else "(নতুন)")
         )
+    if len(lines) > 36:  # Telegram's limit is 4096 characters: keep the best rows, say how many were cut
+        cut_rows = len(lines) - 36
+        lines = lines[:36] + [f"… আরও {cut_rows}টি সিগন্যাল (বাইনারি পেজে দেখুন)"]
     if len({r["direction"] for r in rows}) > 1:
         lines.append("⚠️ কৌশলগুলোর দিক এক নয়, সতর্ক থাকুন।")
-    lines.append("⚠️ ব্যাকটেস্ট ভবিষ্যতের গ্যারান্টি নয়। শুধু ঝুঁকি নিতে পারেন এমন অংকে ট্রেড করুন।")
+    lines.append("⚠️ আগের ফলাফল ভবিষ্যতের গ্যারান্টি নয়। শুধু ঝুঁকি নিতে পারেন এমন অংকে ট্রেড করুন।")
     return "\n".join(lines)
 
 
@@ -524,10 +378,23 @@ def insert_signal(row):
     return result.rowcount == 1
 
 
+async def live_records(pair):
+    """Finished live results per (strategy, expiry) -> {"trades", "win"}."""
+    rows = await asyncio.to_thread(
+        db_rows,
+        "SELECT strategy, expiry_min, outcome, COUNT(*) AS n FROM binary_signals "
+        "WHERE pair = :pair AND outcome IN ('WIN', 'LOSS') GROUP BY strategy, expiry_min, outcome",
+        {"pair": pair},
+    )
+    raw = {}
+    for r in rows:
+        slot = raw.setdefault((r["strategy"], r["expiry_min"]), {"WIN": 0, "LOSS": 0})
+        slot[r["outcome"]] = int(r["n"])
+    return {k: {"trades": v["WIN"] + v["LOSS"], "win": round(v["WIN"] / (v["WIN"] + v["LOSS"]) * 100, 1)}
+            for k, v in raw.items() if v["WIN"] + v["LOSS"]}
+
+
 async def scan_pair(m, sg, pair, symbol, now):
-    options = {k: v for k, v in APPROVED.items() if k[0] == pair}
-    if not options:
-        return []
     candles = await backtest.fetch_range(m, symbol, BASE_TF, now - 450 * BAR_SEC, now)
     candles = [c for c in candles if c["time"] + BAR_SEC <= now]
     candles.sort(key=lambda c: c["time"])
@@ -547,41 +414,34 @@ async def scan_pair(m, sg, pair, symbol, now):
     if not atr:
         return []
     found = gather(m, sg, window, htf[-160:] if htf else None, atr)
-    picks = []
-    for strategy, direction in found.items():
-        for k in EXPIRIES:
-            row = options.get((pair, strategy, k * 5))
-            if row:
-                picks.append((row["win_rate"], row, direction, k))
-    if not picks:
+    if not found:
         return []
-
-    def build(row, direction, k):
-        return {
-            "created_at": int(now), "pair": pair, "strategy": row["strategy"], "direction": direction,
-            "expiry_min": k * 5, "candle_time": last["time"], "entry_time": close_time,
-            "expire_time": close_time + k * BAR_SEC, "entry_price": last["close"],
-            "bt_win": row["win_rate"], "bt_trades": row["trades"], "oos_win": row.get("oos_win"),
-            "session": session_name(close_time),
-        }
-
-    if not ALL_SIGNALS:
-        if len({p[2] for p in picks}) > 1:
-            return []  # BUY/SELL conflict
-        picks.sort(key=lambda p: (p[0], p[1]["trades"]), reverse=True)
-        _, row, direction, k = picks[0]
-        return [build(row, direction, k)]
-
-    # same cooldown as the backtest: a strategy waits 3 candles after its previous signal
+    # a strategy waits 3 candles after its previous signal
     recent = await asyncio.to_thread(
         db_rows,
         "SELECT DISTINCT strategy FROM binary_signals WHERE pair = :pair AND candle_time > :since AND candle_time < :current",
         {"pair": pair, "since": last["time"] - max(EXPIRIES) * BAR_SEC, "current": last["time"]},
     )
     blocked = {r["strategy"] for r in recent}
-    picks = [p for p in picks if p[1]["strategy"] not in blocked]
-    picks.sort(key=lambda p: (p[0], p[1]["trades"]), reverse=True)
-    return [build(row, direction, k) for _, row, direction, k in picks]
+    records = await live_records(pair)
+    picks = []
+    for strategy, direction in found.items():
+        if strategy in blocked:
+            continue
+        for k in EXPIRIES:
+            rec = records.get((strategy, k * 5))
+            if MIN_LIVE_WIN and rec and rec["trades"] >= MIN_LIVE_TRADES and rec["win"] < MIN_LIVE_WIN:
+                continue  # optional filter on the strategy's own live results
+            picks.append((rec["win"] if rec else -1.0, rec["trades"] if rec else 0, strategy, direction, k, rec))
+    picks.sort(key=lambda p: (p[0], p[1]), reverse=True)
+    return [{
+        "created_at": int(now), "pair": pair, "strategy": strategy, "direction": direction,
+        "expiry_min": k * 5, "candle_time": last["time"], "entry_time": close_time,
+        "expire_time": close_time + k * BAR_SEC, "entry_price": last["close"],
+        # these two columns now hold the strategy's LIVE record at signal time (no backtests any more)
+        "bt_win": rec["win"] if rec else None, "bt_trades": rec["trades"] if rec else 0, "oos_win": None,
+        "session": session_name(close_time),
+    } for _w, _t, strategy, direction, k, rec in picks]
 
 
 async def scan_once():
@@ -593,14 +453,13 @@ async def scan_once():
         if not session_allowed(now):
             SCAN["last_result"] = {"status": "outside_session"}
             return SCAN["last_result"]
-        if not APPROVED:
-            SCAN["last_result"] = {"status": "no_approved"}
-            return SCAN["last_result"]
         m, sg = _m(), _sg()
         try:
             symbols = await resolve_symbols(m)
             sent, found = 0, 0
-            for pair in sorted({k[0] for k in APPROVED}):
+            for pair in PAIRS:
+                if pair not in symbols or not feed_ok(pair):
+                    continue
                 try:
                     rows = await scan_pair(m, sg, pair, symbols[pair], now)
                 except Exception:
@@ -681,21 +540,6 @@ async def resolve_open():
 
 
 # ---------------------------------------------------------------- background loops
-async def backtest_loop():
-    await asyncio.sleep(60)
-    while True:
-        try:
-            age = int(time.time()) - LAST_RESULT["data"]["created_at"] if LAST_RESULT["data"] else None
-            if STATE["status"] != "running" and (age is None or age >= BT_HOURS * 3600):
-                logger.info("Binary auto backtest started")
-                await run_job(BT_DAYS)
-                if STATE["status"] == "error":
-                    await asyncio.sleep(1800)
-        except Exception:
-            logger.exception("Binary backtest loop failed")
-        await asyncio.sleep(600)
-
-
 async def scan_loop():
     await asyncio.sleep(30)
     while True:
@@ -711,14 +555,11 @@ async def scan_loop():
 async def start_background():
     try:
         await asyncio.to_thread(ensure_tables)
-        LAST_RESULT["data"] = await latest_result()
-        load_approved(LAST_RESULT["data"])
     except Exception:
         logger.exception("Could not prepare binary tables")
         return
     asyncio.create_task(live_loop())
     if AUTO:
-        asyncio.create_task(backtest_loop())
         asyncio.create_task(scan_loop())
 
 
@@ -848,7 +689,6 @@ async def market_overview():
 
     rows = await asyncio.gather(*(one(p) for p in PAIRS))
     for row in rows:
-        row["approved"] = sum(1 for k in APPROVED if k[0] == row["pair"])
         row["decimals"] = decimals(row["pair"])
     MARKET_CACHE.update(at=time.time(), data=rows)
     return rows
@@ -952,31 +792,14 @@ async def binary_status():
         await load_catalog(_m())
     except Exception:
         pass
-    data = LAST_RESULT["data"]
     return {
-        "pairs": PAIRS, "expiries_min": [k * 5 for k in EXPIRIES], "min_win": MIN_WIN, "min_trades": MIN_TRADES,
+        "pairs": PAIRS, "expiries_min": [k * 5 for k in EXPIRIES], "min_live_win": MIN_LIVE_WIN, "min_live_trades": MIN_LIVE_TRADES,
         "session_window_utc": f"{SESSION_START:02d}:00-{SESSION_END:02d}:00",
         "session_open": session_allowed(now), "session_now": session_name(now),
-        "auto": AUTO, "backtest": dict(STATE),
-        "backtest_age_s": (now - data["created_at"]) if data else None,
-        "approved_count": len(APPROVED), "approved_pairs": sorted({k[0] for k in APPROVED}),
+        "auto": AUTO,
         "scan": dict(SCAN), "live": {"status": LIVE_STATE["status"], "error": LIVE_STATE["error"]},
         "unsupported": [p for p in PAIRS if not feed_ok(p)],
     }
-
-
-@router.get("/api/binary/backtest")
-async def binary_backtest():
-    return {"state": dict(STATE), "result": LAST_RESULT["data"]}
-
-
-@router.post("/api/binary/backtest/run")
-async def binary_backtest_run(request: Request, days: int = Query(BT_DAYS, ge=7, le=45)):
-    await _admin(request)
-    if STATE["status"] == "running":
-        return {"status": "busy"}
-    asyncio.create_task(run_job(days))
-    return {"status": "started", "days": days}
 
 
 @router.post("/api/binary/scan")
@@ -1017,7 +840,25 @@ async def binary_stats():
     for slot in per_pair.values():
         d = slot["WIN"] + slot["LOSS"]
         slot["win_rate"] = round(slot["WIN"] / d * 100, 1) if d else None
-    return {"total": total, "win_rate": round(total["WIN"] / decided * 100, 1) if decided else None, "per_pair": per_pair}
+    names = {f"p{i}": p for i, p in enumerate(PAIRS)}
+    srows = await asyncio.to_thread(
+        db_rows,
+        "SELECT strategy, expiry_min, outcome, COUNT(*) AS n FROM binary_signals WHERE pair IN ("
+        + ", ".join(f":{k}" for k in names) + ") GROUP BY strategy, expiry_min, outcome",
+        names,
+    )
+    strat = {}
+    for r in srows:
+        slot = strat.setdefault((r["strategy"], r["expiry_min"]), {"WIN": 0, "LOSS": 0, "DRAW": 0, "OPEN": 0, "VOID": 0})
+        slot[r["outcome"]] = slot.get(r["outcome"], 0) + int(r["n"])
+    per_strategy = []
+    for (name, expiry), v in strat.items():
+        d = v["WIN"] + v["LOSS"]
+        per_strategy.append({"strategy": name, "expiry_min": expiry, "win": v["WIN"], "loss": v["LOSS"], "draw": v["DRAW"],
+                             "open": v["OPEN"], "decided": d, "win_rate": round(v["WIN"] / d * 100, 1) if d else None})
+    per_strategy.sort(key=lambda x: (x["win_rate"] is None, -(x["win_rate"] or 0), -x["decided"]))
+    return {"total": total, "win_rate": round(total["WIN"] / decided * 100, 1) if decided else None,
+            "per_pair": per_pair, "per_strategy": per_strategy}
 
 
 @router.get("/api/binary/candles")

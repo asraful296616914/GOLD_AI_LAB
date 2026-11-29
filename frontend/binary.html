@@ -56,7 +56,7 @@ th{color:var(--muted);font-weight:600}
 
 <div class="grid">
   <div class="card"><h2>সেশন</h2><div class="big" id="sess">-</div><div class="muted" id="sessSub"></div></div>
-  <div class="card"><h2>যোগ্য কৌশল</h2><div class="big" id="appr">-</div><div class="muted" id="apprSub"></div></div>
+  <div class="card"><h2>মোট সিগন্যাল</h2><div class="big" id="appr">-</div><div class="muted" id="apprSub"></div></div>
   <div class="card"><h2>লাইভ জয়ের হার</h2><div class="big" id="wr">-</div><div class="muted" id="wrSub"></div></div>
   <div class="card"><h2>শেষ স্ক্যান</h2><div class="big" id="scan">-</div><div class="muted" id="scanSub"></div></div>
 </div>
@@ -100,15 +100,9 @@ th{color:var(--muted);font-weight:600}
 </div>
 
 <div class="card">
-  <h2>ব্যাকটেস্ট</h2>
-  <div class="row">
-    <button id="runBt">▶ ব্যাকটেস্ট চালাও</button>
-    <button id="runScan" class="alt">🔍 এখনই স্ক্যান</button>
-    <span class="muted" id="btText"></span>
-  </div>
-  <div class="bar"><i id="btBar"></i></div>
+  <h2>স্ক্যান</h2>
+  <div class="row"><button id="runScan" class="alt">🔍 এখনই স্ক্যান</button></div>
   <div class="muted" id="msg" style="margin-top:8px"></div>
-  <div class="muted" id="btFail" style="margin-top:6px;white-space:normal"></div>
 </div>
 
 <div class="card">
@@ -120,11 +114,8 @@ th{color:var(--muted);font-weight:600}
 </div>
 
 <div class="card">
-  <div class="row" style="justify-content:space-between;margin-bottom:10px">
-    <h2 style="margin:0">ব্যাকটেস্ট ফলাফল (৬০%+ হলে ✔ যোগ্য)</h2>
-    <label class="muted"><input type="checkbox" id="onlyOk" checked> শুধু যোগ্য</label>
-  </div>
-  <div class="scroll"><table id="btTable"></table></div>
+  <h2>কৌশলভিত্তিক লাইভ ফলাফল (আসল সিগন্যালের ফলাফল)</h2>
+  <div class="scroll"><table id="stratTable"></table></div>
 </div>
 
 <script>
@@ -176,20 +167,13 @@ async function loadStatus() {
   if ($("pairSel").options.length === 1) {
     PAIRS.forEach((p) => $("pairSel").insertAdjacentHTML("beforeend", `<option>${esc(p)}</option>`));
   }
-  $("about").innerHTML = `${esc(PAIRS.length)}টি মার্কেট (M5) · এক্সপায়ারি ${esc(s.expiries_min.join(" / "))} মিনিট · ট্রেড হয় <b>${esc(s.session_window_utc)} UTC</b> (লন্ডন + নিউ ইয়র্ক, এশিয়া সেশন বাদ) · ব্যাকটেস্টে জয় <b>${esc(s.min_win)}%-এর উপরে</b> (কমপক্ষে ${esc(s.min_trades)} ট্রেড) হলে তবেই কৌশলটির সিগন্যাল টেলিগ্রামে যায়।`;
+  $("about").innerHTML = `${esc(PAIRS.length)}টি মার্কেট (M5) · এক্সপায়ারি ${esc(s.expiries_min.join(" / "))} মিনিট · ট্রেড হয় <b>${esc(s.session_window_utc)} UTC</b> (লন্ডন + নিউ ইয়র্ক, এশিয়া সেশন বাদ) · কোনো ব্যাকটেস্ট নেই: সব কৌশলের সিগন্যাল যায়, সাথে কৌশলের নিজের লাইভ রেকর্ড দেখানো হয়।`;
   $("sess").innerHTML = `<span class="badge ${s.session_open ? "ok" : "bad"}">${s.session_open ? "চালু" : "বন্ধ"}</span>`;
   $("sessSub").textContent = s.session_now;
-  $("appr").textContent = s.approved_count;
-  $("apprSub").textContent = s.approved_count ? `${s.approved_pairs.length}টি পেয়ারে` : "এখনো ব্যাকটেস্ট শেষ হয়নি বা কেউ যোগ্য নয়";
+
   const sc = s.scan || {};
   $("scan").textContent = sc.last_run ? ago(Math.max(0, Math.floor(Date.now() / 1000) - sc.last_run)) : "-";
   $("scanSub").textContent = sc.last_error ? "ত্রুটি: " + sc.last_error : (sc.last_result ? `${sc.last_result.status}${sc.last_result.new_signals != null ? " · নতুন " + sc.last_result.new_signals : ""}` : "");
-  const b = s.backtest;
-  $("btBar").style.width = (b.status === "running" ? b.progress : (b.status === "done" ? 100 : 0)) + "%";
-  $("runBt").disabled = b.status === "running";
-  $("btText").textContent = b.status === "running"
-    ? `চলছে… ${b.progress}% ${b.pair ? "(" + b.pair + ")" : ""}`
-    : (b.status === "error" ? "ত্রুটি: " + b.error : (s.backtest_age_s != null ? "শেষ ব্যাকটেস্ট: " + ago(s.backtest_age_s) : "এখনো ব্যাকটেস্ট হয়নি"));
   return s;
 }
 
@@ -198,6 +182,9 @@ async function loadStats() {
   lastStats = s.per_pair || {};
   $("wr").textContent = s.win_rate == null ? "-" : s.win_rate + "%";
   $("wrSub").textContent = `জয় ${s.total.WIN} · হার ${s.total.LOSS} · ড্র ${s.total.DRAW} · চলমান ${s.total.OPEN}`;
+  $("appr").textContent = Object.values(s.total).reduce((a, b) => a + b, 0);
+  $("apprSub").textContent = "ব্যাকটেস্ট ছাড়া · সব কৌশলের সিগন্যাল";
+  renderStrat(s.per_strategy);
 }
 
 async function loadSignals() {
@@ -207,36 +194,22 @@ async function loadSignals() {
     <td>${esc(bdTime(r.entry_time))}</td><td><b>${esc(r.pair)}</b></td>
     <td><span class="badge ${r.direction}">${r.direction === "BUY" ? "CALL ⬆" : "PUT ⬇"}</span></td>
     <td>${esc(r.expiry_min)}m</td><td>${esc(r.strategy)}</td>
-    <td>${esc(r.bt_win)}% (${esc(r.bt_trades)})</td>
+    <td>${r.bt_trades ? esc(r.bt_win) + "% (" + esc(r.bt_trades) + ")" : "নতুন"}</td>
     <td><span class="badge ${esc(r.outcome)}">${esc(r.outcome)}</span></td>
     <td>${r.telegram_sent ? "✔" : "-"}</td></tr>`).join("");
-  $("sigTable").innerHTML = `<tr><th>এন্ট্রি (BD)</th><th>পেয়ার</th><th>দিক</th><th>এক্সপায়ারি</th><th>কৌশল</th><th>ব্যাকটেস্ট</th><th>ফলাফল</th><th>TG</th></tr>`
+  $("sigTable").innerHTML = `<tr><th>এন্ট্রি (BD)</th><th>পেয়ার</th><th>দিক</th><th>এক্সপায়ারি</th><th>কৌশল</th><th>লাইভ রেকর্ড</th><th>ফলাফল</th><th>TG</th></tr>`
     + (rows || `<tr><td colspan="8" class="muted">এখনো কোনো সিগন্যাল আসেনি</td></tr>`);
 }
 
-function renderBt() {
-  if (!BT || !BT.rows) { $("btTable").innerHTML = `<tr><td class="muted">কোনো ব্যাকটেস্ট ডেটা নেই</td></tr>`; return; }
-  const pair = $("pairSel").value;
-  let rows = BT.rows.filter((r) => (!pair || r.pair === pair) && (!$("onlyOk").checked || r.approved));
-  rows.sort((a, b) => b.win_rate - a.win_rate);
-  const html = rows.slice(0, 300).map((r) => `<tr>
-    <td>${r.approved ? "✔" : ""}</td><td><b>${esc(r.pair)}</b></td><td>${esc(r.strategy)}</td><td>${esc(r.expiry_min)}m</td>
-    <td>${esc(r.trades)}</td><td><b>${esc(r.win_rate)}%</b></td><td>${esc(r.oos_win ?? "-")}% (${esc(r.oos_trades)})</td></tr>`).join("");
-  $("btTable").innerHTML = `<tr><th></th><th>পেয়ার</th><th>কৌশল</th><th>এক্সপায়ারি</th><th>ট্রেড</th><th>জয়</th><th>শেষ ৩০% অংশে</th></tr>`
-    + (html || `<tr><td colspan="7" class="muted">${$("onlyOk").checked ? "কোনো কৌশল এখনো ৬০%-এর উপরে নেই" : "ডেটা নেই"}</td></tr>`);
-}
-async function loadBt() {
-  BT = (await api("/api/binary/backtest")).result; renderBt();
-  const bad = ((BT && BT.pairs) || []).filter((p) => p.error);
-  $("btFail").innerHTML = bad.length ? "ব্যাকটেস্ট হয়নি: " + bad.map((p) => `<b>${esc(p.pair)}</b> (${esc(p.error)})`).join(" · ") : "";
+function renderStrat(list) {
+  const rows = (list || []).slice(0, 200).map((r) => `<tr><td><b>${esc(r.strategy)}</b></td><td>${esc(r.expiry_min)}m</td>
+    <td>${esc(r.win)}</td><td>${esc(r.loss)}</td><td>${esc(r.draw)}</td><td>${esc(r.open)}</td>
+    <td><b>${r.win_rate == null ? "-" : esc(r.win_rate) + "%"}</b></td></tr>`).join("");
+  $("stratTable").innerHTML = `<tr><th>কৌশল</th><th>এক্সপায়ারি</th><th>জয়</th><th>হার</th><th>ড্র</th><th>চলমান</th><th>জয়ের হার</th></tr>`
+    + (rows || `<tr><td colspan="7" class="muted">এখনো কোনো ফলাফল নেই</td></tr>`);
 }
 
-$("pairSel").onchange = () => { if ($("pairSel").value) selectPair($("pairSel").value); else { loadSignals(); renderBt(); } };
-$("onlyOk").onchange = renderBt;
-$("runBt").onclick = async () => {
-  try { $("msg").textContent = ""; await post("/api/binary/backtest/run"); $("msg").textContent = "ব্যাকটেস্ট শুরু হয়েছে (২টি পেয়ারে কয়েক মিনিট লাগতে পারে)"; refresh(); }
-  catch (e) { $("msg").textContent = e.message; }
-};
+$("pairSel").onchange = () => { if ($("pairSel").value) selectPair($("pairSel").value); else { loadSignals(); } };
 $("runScan").onclick = async () => {
   try { $("runScan").disabled = true; const r = await post("/api/binary/scan"); $("msg").textContent = "স্ক্যান: " + JSON.stringify(r); refresh(); }
   catch (e) { $("msg").textContent = e.message; }
@@ -344,7 +317,7 @@ async function loadMarket() {
     const data = await api("/api/binary/market");
     const noFeed = data.markets.filter((r) => r.reason === "coming_soon").length, errs = data.markets.filter((r) => r.reason === "error").length;
     $("mkNote").textContent = (data.session_open ? "ট্রেডিং সেশন চালু" : "ট্রেডিং সেশন বন্ধ (এশিয়া/ক্লোজড)") + ` · Pyth-এ ফিড নেই: ${noFeed}টি` + (errs ? ` · ত্রুটি: ${errs}টি` : "");
-    $("mkTable").innerHTML = `<tr><th>পেয়ার</th><th>দাম</th><th>১ ঘণ্টায়</th><th>মার্কেট</th><th>যোগ্য কৌশল</th><th>লাইভ জয়/হার</th><th>নোট</th></tr>` + data.markets.map((r) => {
+    $("mkTable").innerHTML = `<tr><th>পেয়ার</th><th>দাম</th><th>১ ঘণ্টায়</th><th>মার্কেট</th><th>লাইভ জয়/হার</th><th>নোট</th></tr>` + data.markets.map((r) => {
       const st = lastStats[r.pair] || {};
       const ch = r.change_pct;
       const live = (st.WIN || st.LOSS) ? `${st.WIN || 0}/${st.LOSS || 0}${st.win_rate != null ? " (" + st.win_rate + "%)" : ""}` : "-";
@@ -352,7 +325,7 @@ async function loadMarket() {
         <td><b>${esc(r.pair)}</b></td><td class="p">${r.price == null ? "-" : r.price.toFixed(r.decimals)}</td>
         <td class="c ${ch > 0 ? "up" : (ch < 0 ? "dn" : "")}">${ch == null ? "-" : (ch > 0 ? "+" : "") + ch + "%"}</td>
         <td><span class="badge ${r.reason === "error" ? "LOSS" : (r.open ? "ok" : "NEUTRAL")} o" title="${esc(r.note || "")}">${r.reason === "coming_soon" ? "ফিড নেই" : (r.reason === "error" ? "ত্রুটি" : (r.open ? "চালু" : "বন্ধ"))}</span></td>
-        <td>${esc(r.approved)}</td><td>${esc(live)}</td><td class="muted" style="white-space:normal;min-width:160px">${esc(r.note || "")}</td></tr>`;
+        <td>${esc(live)}</td><td class="muted" style="white-space:normal;min-width:160px">${esc(r.note || "")}</td></tr>`;
     }).join("");
     marketRows = {};
     document.querySelectorAll("#mkTable tr.mk").forEach((tr) => {
@@ -365,7 +338,7 @@ async function loadMarket() {
 
 function selectPair(p) {
   curPair = p; $("chartSel").value = p; $("pairSel").value = p;
-  loadChart(true); loadSignals(); renderBt();
+  loadChart(true); loadSignals();
   document.querySelectorAll("#mkTable tr.mk").forEach((tr) => tr.classList.toggle("sel", tr.dataset.pair === p));
   $("chart").scrollIntoView({ behavior: "smooth", block: "center" });
 }
@@ -426,15 +399,12 @@ async function pollLive() {
   } catch (e) { /* retry next tick */ }
 }
 
-let lastBtStatus = "";
 async function refresh() {
   try {
     const s = await loadStatus();
-    if (s.backtest.status !== lastBtStatus) { lastBtStatus = s.backtest.status; await loadBt(); }
     await Promise.all([loadStats(), loadSignals()]);
   } catch (e) { $("msg").textContent = e.message; }
 }
-loadBt().catch(() => {});
 (async () => {
   await refresh();
   await loadMarket();
