@@ -31,6 +31,7 @@ BT_DAYS = int(os.getenv("BINARY_BACKTEST_DAYS", "30"))
 BT_HOURS = max(1.0, float(os.getenv("BINARY_BACKTEST_HOURS", "12")))
 AUTO = os.getenv("BINARY_AUTO", "1") == "1"
 REQUIRE_OOS = os.getenv("BINARY_REQUIRE_OOS", "0") == "1"  # also require the last 30% of trades to be above MIN_WIN
+ALL_SIGNALS = os.getenv("BINARY_ALL_SIGNALS", "1") == "1"  # every approved strategy sends its own signal (0 = only the best one)
 TZ_OFFSET_H = 6  # Bangladesh time, used only for display
 
 # Trading window in UTC. Asia session (and the quiet Sydney hours) are skipped:
@@ -46,7 +47,8 @@ DDL = [
     "expire_time BIGINT NOT NULL, entry_price DOUBLE PRECISION NOT NULL, exit_price DOUBLE PRECISION, "
     "outcome TEXT NOT NULL DEFAULT 'OPEN', resolved_at BIGINT, bt_win DOUBLE PRECISION, bt_trades INTEGER, "
     "oos_win DOUBLE PRECISION, session TEXT, telegram_sent BOOLEAN DEFAULT FALSE)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS binary_signals_pair_candle ON binary_signals (pair, candle_time)",
+    "DROP INDEX IF EXISTS binary_signals_pair_candle",
+    "CREATE UNIQUE INDEX IF NOT EXISTS binary_signals_unique ON binary_signals (pair, candle_time, strategy, expiry_min)",
 ]
 
 STATE = {"status": "idle", "progress": 0, "pair": None, "started_at": None, "finished_at": None, "error": None}
@@ -417,6 +419,44 @@ def format_result(row, outcome):
     )
 
 
+def format_group(rows):
+    if len(rows) == 1:
+        return format_signal(rows[0])
+    first = rows[0]
+    d = decimals(first["pair"])
+    ordered = sorted(rows, key=lambda r: (r["direction"] != "BUY", -r["bt_win"], r["expiry_min"]))
+    lines = [
+        f"📣 <b>বাইনারি সিগন্যাল · {_esc(first['pair'])}</b> · M5",
+        f"⏱ এন্ট্রি: <b>{bd_time(first['entry_time'])}</b> (বাংলাদেশ সময়) · ক্যান্ডেল ক্লোজ: <code>{first['entry_price']:.{d}f}</code>",
+        f"🕒 সেশন: {_esc(first['session'])}",
+        "",
+    ]
+    for r in ordered:
+        up = r["direction"] == "BUY"
+        lines.append(
+            f"{'🟢 CALL ⬆️' if up else '🔴 PUT ⬇️'} · {r['expiry_min']} মিনিট · {_esc(r['strategy'])} "
+            f"(জয় {r['bt_win']}%, {r['bt_trades']} ট্রেড)"
+        )
+    if len({r["direction"] for r in rows}) > 1:
+        lines.append("⚠️ কৌশলগুলোর দিক এক নয়, সতর্ক থাকুন।")
+    lines.append("⚠️ ব্যাকটেস্ট ভবিষ্যতের গ্যারান্টি নয়। শুধু ঝুঁকি নিতে পারেন এমন অংকে ট্রেড করুন।")
+    return "\n".join(lines)
+
+
+def format_result_group(items):
+    if len(items) == 1:
+        return format_result(items[0][0], items[0][1])
+    first = items[0][0]
+    d = decimals(first["pair"])
+    icon = {"WIN": "✅", "LOSS": "❌", "DRAW": "➖"}
+    lines = [f"📊 <b>ফলাফল · {_esc(first['pair'])}</b> · এক্সপায়ারি দাম <code>{first['exit_price']:.{d}f}</code>"]
+    for r, outcome in items:
+        lines.append(
+            f"{icon.get(outcome, outcome)} {'CALL' if r['direction'] == 'BUY' else 'PUT'} · {r['expiry_min']} মিনিট · {_esc(r['strategy'])}"
+        )
+    return "\n".join(lines)
+
+
 TG_CACHE = {"at": 0.0, "data": None}
 TG_LAST_TEST = {"at": 0.0}
 
@@ -478,7 +518,7 @@ def insert_signal(row):
         "INSERT INTO binary_signals (created_at, pair, strategy, direction, expiry_min, candle_time, entry_time, expire_time, "
         "entry_price, bt_win, bt_trades, oos_win, session) VALUES (:created_at, :pair, :strategy, :direction, :expiry_min, "
         ":candle_time, :entry_time, :expire_time, :entry_price, :bt_win, :bt_trades, :oos_win, :session) "
-        "ON CONFLICT (pair, candle_time) DO NOTHING",
+        "ON CONFLICT (pair, candle_time, strategy, expiry_min) DO NOTHING",
         row,
     )
     return result.rowcount == 1
@@ -487,16 +527,16 @@ def insert_signal(row):
 async def scan_pair(m, sg, pair, symbol, now):
     options = {k: v for k, v in APPROVED.items() if k[0] == pair}
     if not options:
-        return None
+        return []
     candles = await backtest.fetch_range(m, symbol, BASE_TF, now - 450 * BAR_SEC, now)
     candles = [c for c in candles if c["time"] + BAR_SEC <= now]
     candles.sort(key=lambda c: c["time"])
     if len(candles) < 100:
-        return None
+        return []
     last = candles[-1]
     close_time = last["time"] + BAR_SEC
     if now - close_time > 150 or not session_allowed(close_time):
-        return None  # market closed / stale data / outside the trading window
+        return []  # market closed / stale data / outside the trading window
     try:
         htf = await backtest.fetch_range(m, symbol, "60", now - 200 * 3600, now)
         htf = [c for c in htf if c["time"] + 3600 <= close_time]
@@ -505,7 +545,7 @@ async def scan_pair(m, sg, pair, symbol, now):
     window = candles[-WINDOW:]
     atr = m.calculate_atr(window)
     if not atr:
-        return None
+        return []
     found = gather(m, sg, window, htf[-160:] if htf else None, atr)
     picks = []
     for strategy, direction in found.items():
@@ -514,18 +554,34 @@ async def scan_pair(m, sg, pair, symbol, now):
             if row:
                 picks.append((row["win_rate"], row, direction, k))
     if not picks:
-        return None
-    if len({p[2] for p in picks}) > 1:
-        return {"pair": pair, "skipped": "BUY/SELL দ্বন্দ্ব"}
+        return []
+
+    def build(row, direction, k):
+        return {
+            "created_at": int(now), "pair": pair, "strategy": row["strategy"], "direction": direction,
+            "expiry_min": k * 5, "candle_time": last["time"], "entry_time": close_time,
+            "expire_time": close_time + k * BAR_SEC, "entry_price": last["close"],
+            "bt_win": row["win_rate"], "bt_trades": row["trades"], "oos_win": row.get("oos_win"),
+            "session": session_name(close_time),
+        }
+
+    if not ALL_SIGNALS:
+        if len({p[2] for p in picks}) > 1:
+            return []  # BUY/SELL conflict
+        picks.sort(key=lambda p: (p[0], p[1]["trades"]), reverse=True)
+        _, row, direction, k = picks[0]
+        return [build(row, direction, k)]
+
+    # same cooldown as the backtest: a strategy waits 3 candles after its previous signal
+    recent = await asyncio.to_thread(
+        db_rows,
+        "SELECT DISTINCT strategy FROM binary_signals WHERE pair = :pair AND candle_time > :since AND candle_time < :current",
+        {"pair": pair, "since": last["time"] - max(EXPIRIES) * BAR_SEC, "current": last["time"]},
+    )
+    blocked = {r["strategy"] for r in recent}
+    picks = [p for p in picks if p[1]["strategy"] not in blocked]
     picks.sort(key=lambda p: (p[0], p[1]["trades"]), reverse=True)
-    _, row, direction, k = picks[0]
-    return {
-        "created_at": int(now), "pair": pair, "strategy": row["strategy"], "direction": direction,
-        "expiry_min": k * 5, "candle_time": last["time"], "entry_time": close_time,
-        "expire_time": close_time + k * BAR_SEC, "entry_price": last["close"],
-        "bt_win": row["win_rate"], "bt_trades": row["trades"], "oos_win": row.get("oos_win"),
-        "session": session_name(close_time),
-    }
+    return [build(row, direction, k) for _, row, direction, k in picks]
 
 
 async def scan_once():
@@ -546,22 +602,26 @@ async def scan_once():
             sent, found = 0, 0
             for pair in sorted({k[0] for k in APPROVED}):
                 try:
-                    row = await scan_pair(m, sg, pair, symbols[pair], now)
+                    rows = await scan_pair(m, sg, pair, symbols[pair], now)
                 except Exception:
                     logger.warning("Binary scan failed for %s", pair)
                     continue
-                if not row or "skipped" in row:
+                fresh = []
+                for row in rows or []:
+                    if await asyncio.to_thread(insert_signal, row):
+                        fresh.append(row)
+                if not fresh:
                     continue
-                inserted = await asyncio.to_thread(insert_signal, row)
-                if not inserted:
-                    continue
-                found += 1
-                if await tg_send(format_signal(row), "new"):
-                    sent += 1
-                    await asyncio.to_thread(
-                        db_exec, "UPDATE binary_signals SET telegram_sent = TRUE WHERE pair = :p AND candle_time = :c",
-                        {"p": pair, "c": row["candle_time"]},
-                    )
+                found += len(fresh)
+                if await tg_send(format_group(fresh), "new"):
+                    sent += len(fresh)
+                    for row in fresh:
+                        await asyncio.to_thread(
+                            db_exec,
+                            "UPDATE binary_signals SET telegram_sent = TRUE WHERE pair = :p AND candle_time = :c "
+                            "AND strategy = :s AND expiry_min = :e",
+                            {"p": pair, "c": row["candle_time"], "s": row["strategy"], "e": row["expiry_min"]},
+                        )
                 await asyncio.sleep(0.2)
             SCAN["last_result"] = {"status": "ok", "new_signals": found, "telegram_sent": sent}
             SCAN["last_error"] = None
@@ -582,6 +642,7 @@ async def resolve_open():
     m = _m()
     symbols = await resolve_symbols(m)
     done = 0
+    settled = []
     for row in rows:
         if row["pair"] not in symbols:
             await asyncio.to_thread(
@@ -607,9 +668,15 @@ async def resolve_open():
             )
             done += 1
             if row.get("telegram_sent"):
-                await tg_send(format_result({**row, "exit_price": exit_bar["close"]}, outcome), "result")
+                settled.append(({**row, "exit_price": exit_bar["close"]}, outcome))
         except Exception:
             logger.warning("Binary resolve failed for id=%s", row.get("id"))
+    groups = {}
+    for item in settled:
+        groups.setdefault((item[0]["pair"], item[0]["expire_time"]), []).append(item)
+    for items in groups.values():
+        await tg_send(format_result_group(items), "result")
+        await asyncio.sleep(0.2)
     return done
 
 
