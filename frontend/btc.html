@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#080d18">
+<title>GOLD AI LAB | BTC</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#080d18;--card:#0f1626;--panel:#111b2b;--border:#223047;--line:#1c2740;--text:#e8eef8;--muted:#8795aa;--gold:#e6b95f;--green:#35d69a;--red:#ff6b75;--gray:#64748b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;padding:16px;max-width:1100px;margin-inline:auto}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:14px}
+h1{font-size:20px;margin:0;color:var(--gold)}
+a{color:var(--gold);text-decoration:none}
+button{background:var(--gold);color:#111;border:0;border-radius:8px;padding:10px 14px;font-weight:700;cursor:pointer}
+button.alt{background:transparent;color:var(--gold);border:1px solid var(--gold)}
+button:disabled{opacity:.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+.card h2{font-size:14px;margin:0 0 10px;color:var(--muted);letter-spacing:.04em}
+.muted{color:var(--muted);font-size:13px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700}
+.BUY,.WIN,.ok{background:rgba(53,214,154,.15);color:var(--green)}
+.SELL,.LOSS,.bad{background:rgba(255,107,117,.15);color:var(--red)}
+.OPEN{background:rgba(230,185,95,.15);color:var(--gold)}
+.EXPIRED,.NEUTRAL{background:rgba(100,116,139,.2);color:var(--gray)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:600}
+.big{font-size:26px;font-weight:800}
+.bar{height:8px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;background:var(--gold);width:0}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.flash-up{animation:fu .5s}.flash-dn{animation:fd .5s}
+@keyframes fu{from{background:rgba(53,214,154,.35)}to{background:transparent}}
+@keyframes fd{from{background:rgba(255,107,117,.35)}to{background:transparent}}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:14px}
+.market-toolbar{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap;margin-bottom:16px}
+.instrument-label{color:var(--muted);font-size:9px;letter-spacing:1.2px;display:block;margin-bottom:6px}
+.market-price{color:var(--gold);font-size:24px;font-weight:700}
+.market-status{color:var(--muted);font-size:11px;padding:8px 10px;border:1px solid var(--border);border-radius:6px}
+.market-status.live{color:var(--green);border-color:#1f6b52}
+.timeframe-buttons{display:flex;gap:6px}
+.timeframe-btn{background:#0b1422;color:var(--muted);border:1px solid var(--border);border-radius:6px;padding:8px 12px;cursor:pointer;font-size:11px;font-weight:400}
+.timeframe-btn:hover,.timeframe-btn.active{color:var(--gold);border-color:#806638;background:#242113}
+.market-chart{position:relative;width:100%;height:420px;background:#0b1422;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.chart-loading{position:absolute;inset:0;display:grid;place-items:center;padding:20px;color:var(--muted);font-size:12px;text-align:center;z-index:2;pointer-events:none}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted);margin-top:12px}
+@media(max-width:720px){.market-chart{height:320px}.panel{padding:15px}}
+</style>
+</head>
+<body>
+<header>
+  <div><a href="/">← ড্যাশবোর্ড</a><h1>GOLD AI LAB · ₿ BTC</h1></div>
+  <div class="row"><a href="/signals">◉ AI Signals</a><a href="/lab">⚗ স্ট্র্যাটেজি ল্যাব</a><a href="/binary">⏱ Binary</a></div>
+</header>
+
+<div class="grid">
+  <div class="card"><h2>BTC/USD লাইভ</h2><div class="big" id="px">--</div><div class="muted" id="pxSub"></div></div>
+  <div class="card"><h2>যোগ্য কৌশল</h2><div class="big" id="appr">-</div><div class="muted" id="apprSub"></div></div>
+  <div class="card"><h2>লাইভ জয়ের হার</h2><div class="big" id="wr">-</div><div class="muted" id="wrSub"></div></div>
+  <div class="card"><h2>শেষ স্ক্যান</h2><div class="big" id="scan">-</div><div class="muted" id="scanSub"></div></div>
+</div>
+
+<div class="panel">
+  <div class="market-toolbar">
+    <div><span class="instrument-label">INSTRUMENT</span><b style="font-size:18px">BTC/USD</b></div>
+    <div><span class="instrument-label">LIVE PRICE</span><span class="market-price" id="market-price">--</span></div>
+    <div class="market-status" id="market-status">Connecting to Pyth...</div>
+  </div>
+  <div class="row" style="justify-content:space-between;margin-bottom:12px">
+    <span class="muted">TIMEFRAME</span>
+    <div class="timeframe-buttons" id="tfButtons">
+      <button class="timeframe-btn" data-tf="5">M5</button>
+      <button class="timeframe-btn active" data-tf="15">M15</button>
+      <button class="timeframe-btn" data-tf="60">H1</button>
+    </div>
+  </div>
+  <div id="market-chart" class="market-chart"><div class="chart-loading" id="chart-message">Loading market data...</div></div>
+  <div class="legend">
+    <span>⬆ BUY / ⬇ SELL সিগন্যাল</span><span style="color:var(--green)">● TP ✔</span><span style="color:var(--red)">● SL ✖</span>
+    <span style="color:var(--gold)">● চলমান (Entry/SL/TP লাইন)</span><span>সময়: বাংলাদেশ (UTC+6)</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>ব্যাকটেস্ট ও স্ক্যান</h2>
+  <div class="row">
+    <button id="runBt">▶ ব্যাকটেস্ট চালাও</button>
+    <button id="runScan" class="alt">🔍 এখনই স্ক্যান</button>
+    <span class="muted" id="btText"></span>
+  </div>
+  <div class="bar"><i id="btBar"></i></div>
+  <div class="muted" id="msg" style="margin-top:8px;white-space:normal"></div>
+  <div class="scroll" style="margin-top:10px"><table id="btTable"></table></div>
+</div>
+
+<div class="card">
+  <h2>BTC সিগন্যাল (টেলিগ্রাম একই বটে যায়, যেভাবে গোল্ডের সিগন্যাল যায়)</h2>
+  <div class="scroll"><table id="sigTable"></table></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const OFF = 6 * 3600;
+let chart = null, series = null, bars = [], curTf = "15", priceLines = [], chartReq = 0;
+
+function bdTime(ts) { return new Date((ts + OFF) * 1000).toISOString().slice(5, 16).replace("T", " "); }
+function ago(s) {
+  if (s == null) return "-";
+  if (s < 90) return s + " সেকেন্ড আগে";
+  if (s < 5400) return Math.round(s / 60) + " মিনিট আগে";
+  return Math.round(s / 3600) + " ঘণ্টা আগে";
+}
+const fmt = (v) => Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(data.detail || ("ত্রুটি " + r.status));
+  return data;
+}
+async function post(path) {
+  let key = sessionStorage.getItem("adminKey") || "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { return await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ admin_key: key }) }); }
+    catch (e) {
+      if (attempt === 0 && /অ্যাডমিন/.test(e.message)) { key = prompt("অ্যাডমিন কী দিন") || ""; sessionStorage.setItem("adminKey", key); continue; }
+      throw e;
+    }
+  }
+}
+
+function initChart() {
+  if (chart || !window.LightweightCharts) return;
+  const box = $("market-chart");
+  chart = LightweightCharts.createChart(box, {
+    width: box.clientWidth, height: box.clientHeight,
+    layout: { background: { color: "#0b1422" }, textColor: "#aab7ca" },
+    grid: { vertLines: { color: "#182438" }, horzLines: { color: "#182438" } },
+    rightPriceScale: { borderColor: "#26364d", autoScale: true, scaleMargins: { top: 0.10, bottom: 0.10 } },
+    timeScale: { borderColor: "#26364d", timeVisible: true, secondsVisible: false, rightOffset: 8, barSpacing: 7, minBarSpacing: 2, shiftVisibleRangeOnNewBar: false },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  });
+  series = chart.addCandlestickSeries({
+    upColor: "#35d69a", downColor: "#ff6b75", borderUpColor: "#35d69a", borderDownColor: "#ff6b75",
+    wickUpColor: "#35d69a", wickDownColor: "#ff6b75", priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+  });
+  if (window.ResizeObserver) new ResizeObserver(() => chart.applyOptions({ width: box.clientWidth, height: box.clientHeight })).observe(box);
+}
+const OUT = { WIN: ["#35d69a", "TP ✔"], LOSS: ["#ff6b75", "SL ✖"], EXPIRED: ["#64748b", "শেষ"], OPEN: ["#e6b95f", "চলমান"] };
+const tfLabel = { "5": "M5", "15": "M15", "60": "H1" };
+
+function drawSignals(list) {
+  const step = Number(curTf) * 60, first = bars.length ? bars[0].time : 0, marks = [];
+  priceLines.forEach((l) => { try { series.removePriceLine(l); } catch (e) {} });
+  priceLines = [];
+  list.forEach((s) => {
+    if (s.created_at < first) return;
+    const up = s.direction === "BUY", col = (OUT[s.status] || OUT.OPEN)[0];
+    marks.push({ time: Math.floor(s.created_at / step) * step + OFF, position: up ? "belowBar" : "aboveBar", shape: up ? "arrowUp" : "arrowDown", color: col,
+      text: s.direction + " " + (OUT[s.status] || OUT.OPEN)[1] + " · " + s.timeframe });
+    if (s.closed_at && (s.status === "WIN" || s.status === "LOSS")) {
+      marks.push({ time: Math.floor(s.closed_at / step) * step + OFF, position: up ? "aboveBar" : "belowBar", shape: "circle", color: col, text: OUT[s.status][1] });
+    }
+    if (s.status === "OPEN") {
+      [["Entry", s.entry, "#e6b95f"], ["SL", s.stop_loss, "#ff6b75"], ["TP", s.take_profit, "#35d69a"]].forEach(([title, price, color]) => {
+        priceLines.push(series.createPriceLine({ price, color, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: title + " " + s.strategy }));
+      });
+    }
+  });
+  marks.sort((a, b) => a.time - b.time);
+  series.setMarkers(marks);
+}
+
+async function loadChart(reset) {
+  initChart();
+  if (!series) { $("chart-message").textContent = "চার্ট লাইব্রেরি লোড হয়নি (ইন্টারনেট চেক করুন)"; return; }
+  const my = ++chartReq;
+  try {
+    const [cd, sg] = await Promise.all([api("/api/btc/candles?tf=" + curTf), api("/api/btc/signals?limit=200")]);
+    if (my !== chartReq) return;
+    bars = cd.candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+    series.setData(bars.map((c) => ({ ...c, time: c.time + OFF })));
+    drawSignals(sg.signals);
+    if (reset) chart.timeScale().fitContent();
+    $("chart-message").style.display = "none";
+  } catch (e) {
+    bars = []; series.setData([]); series.setMarkers([]);
+    $("chart-message").style.display = "grid"; $("chart-message").textContent = e.message;
+  }
+}
+
+function applyLive(price, ts) {
+  if (!series || !bars.length) return;
+  const step = Number(curTf) * 60, t = Math.floor(ts / step) * step, last = bars[bars.length - 1];
+  if (t < last.time) return;
+  const range = chart.timeScale().getVisibleLogicalRange();
+  const following = !range || range.to >= bars.length - 2;
+  let next;
+  if (t === last.time) {
+    next = { time: last.time, open: last.open, high: Math.max(last.high, price), low: Math.min(last.low, price), close: price };
+    bars[bars.length - 1] = next;
+  } else {
+    next = { time: t, open: last.close, high: Math.max(last.close, price), low: Math.min(last.close, price), close: price };
+    bars.push(next);
+    if (following) chart.timeScale().scrollToRealTime();
+  }
+  series.update({ ...next, time: next.time + OFF });
+}
+
+let prevPx = 0;
+async function pollLive() {
+  try {
+    const d = await api("/api/btc/live");
+    const fresh = d.price != null && d.age != null && d.age < 20;
+    if (d.price != null) {
+      const el = $("px");
+      if (prevPx && d.price !== prevPx) { el.classList.remove("flash-up", "flash-dn"); void el.offsetWidth; el.classList.add(d.price > prevPx ? "flash-up" : "flash-dn"); }
+      prevPx = d.price;
+      el.textContent = fmt(d.price); $("market-price").textContent = fmt(d.price);
+      if (fresh) applyLive(d.price, d.ts);
+    }
+    const st = $("market-status");
+    st.className = "market-status" + (fresh ? " live" : "");
+    st.textContent = fresh ? "Live · Pyth" : (d.status === "no_key" ? "PYTH_API_KEY নেই" : (d.status === "no_feed" ? "Pyth-এ BTC ফিড নেই" : "Connecting to Pyth... (" + d.status + ")"));
+    st.title = d.error || "";
+    $("pxSub").textContent = fresh ? "● লাইভ" : (d.error || "");
+  } catch (e) {}
+}
+
+async function loadStatus() {
+  const s = await api("/api/btc/status");
+  const appr = Object.values(s.approved).reduce((a, b) => a + b, 0);
+  $("appr").textContent = appr;
+  $("apprSub").textContent = Object.entries(s.approved).map(([k, v]) => `${k}: ${v}`).join(" · ");
+  const sc = s.scan || {};
+  $("scan").textContent = sc.last_run ? ago(Math.max(0, Math.floor(Date.now() / 1000) - sc.last_run)) : "-";
+  const r = sc.last_result || {};
+  $("scanSub").textContent = sc.last_error ? "ত্রুটি: " + sc.last_error : (r.status ? `${r.status}${r.created ? " · নতুন " + r.created.length : ""}${r.no_backtest && r.no_backtest.length ? " · ব্যাকটেস্ট বাকি" : ""}` : "");
+  const b = s.backtest;
+  $("btBar").style.width = (b.status === "running" ? b.progress : (b.status === "done" ? 100 : 0)) + "%";
+  $("runBt").disabled = b.status === "running";
+  const ages = Object.values(s.backtest_age_s).filter((x) => x != null);
+  $("btText").textContent = b.status === "running" ? `চলছে… ${b.progress}% ${b.tf || ""}` : (b.status === "error" ? "ত্রুটি: " + b.error : (ages.length ? "শেষ ব্যাকটেস্ট: " + ago(Math.min(...ages)) : "এখনো ব্যাকটেস্ট হয়নি"));
+  return s;
+}
+async function loadStats() {
+  const s = await api("/api/btc/stats");
+  $("wr").textContent = s.win_rate == null ? "-" : s.win_rate + "%";
+  $("wrSub").textContent = `TP ${s.total.WIN} · SL ${s.total.LOSS} · শেষ ${s.total.EXPIRED} · চলমান ${s.total.OPEN} · নেট ${s.net_r > 0 ? "+" : ""}${s.net_r}R`;
+}
+async function loadSignals() {
+  const data = await api("/api/btc/signals?limit=60");
+  const rows = data.signals.map((r) => `<tr>
+    <td>${esc(bdTime(r.created_at))}</td><td>${esc(r.timeframe)}</td><td>${esc(r.strategy)}</td>
+    <td><span class="badge ${r.direction}">${r.direction}</span></td>
+    <td>${fmt(r.entry)}</td><td>${fmt(r.stop_loss)}</td><td>${fmt(r.take_profit)}</td><td>1:${esc(r.rr)}</td>
+    <td>${r.bt_win == null ? "-" : esc(r.bt_win) + "%"}${r.vetted ? " ✔" : ""}</td>
+    <td><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td><td>${r.telegram_sent ? "✔" : "-"}</td></tr>`).join("");
+  $("sigTable").innerHTML = `<tr><th>সময় (BD)</th><th>TF</th><th>কৌশল</th><th>দিক</th><th>এন্ট্রি</th><th>SL</th><th>TP</th><th>RR</th><th>ব্যাকটেস্ট</th><th>ফলাফল</th><th>TG</th></tr>`
+    + (rows || `<tr><td colspan="11" class="muted">এখনো কোনো BTC সিগন্যাল আসেনি</td></tr>`);
+}
+async function loadBt() {
+  const d = (await api("/api/btc/backtest")).result;
+  const rows = [];
+  Object.entries(d).forEach(([tf, v]) => v.approved.forEach((a) => rows.push(`<tr><td>${esc(tf)}</td><td><b>${esc(a.strategy)}</b></td><td>${esc(a.filters)}</td><td>1:${esc(a.rr)}</td><td>${esc(a.win_rate)}%</td><td>${esc(a.trades)}</td><td>${esc(a.expectancy_r)}</td></tr>`)));
+  const tested = Object.entries(d).map(([tf, v]) => `${tf}: ${v.strategies_tested}টি কৌশল / ${v.trading_days ?? "?"} দিন`).join(" · ");
+  $("btTable").innerHTML = `<tr><th>TF</th><th>অনুমোদিত কৌশল</th><th>ফিল্টার</th><th>RR</th><th>জয়</th><th>ট্রেড</th><th>গড় R</th></tr>`
+    + (rows.join("") || `<tr><td colspan="7" class="muted">${tested ? "কোনো কৌশল এখনো পুরো শর্ত পূরণ করেনি (" + tested + ")" : "ব্যাকটেস্ট এখনো হয়নি"}</td></tr>`);
+}
+
+document.querySelectorAll(".timeframe-btn").forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll(".timeframe-btn").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active"); curTf = b.dataset.tf; loadChart(true);
+  };
+});
+$("runBt").onclick = async () => {
+  try { $("msg").textContent = ""; await post("/api/btc/backtest/run"); $("msg").textContent = "ব্যাকটেস্ট শুরু হয়েছে (কয়েক মিনিট লাগতে পারে)"; refresh(); }
+  catch (e) { $("msg").textContent = e.message; }
+};
+$("runScan").onclick = async () => {
+  try { $("runScan").disabled = true; const r = await post("/api/btc/scan"); $("msg").textContent = "স্ক্যান: " + JSON.stringify(r); refresh(); }
+  catch (e) { $("msg").textContent = e.message; }
+  finally { $("runScan").disabled = false; }
+};
+
+let lastBt = "";
+async function refresh() {
+  try {
+    const s = await loadStatus();
+    if (s.backtest.status !== lastBt) { lastBt = s.backtest.status; loadBt().catch(() => {}); }
+    await Promise.all([loadStats(), loadSignals()]);
+  } catch (e) { $("msg").textContent = e.message; }
+}
+(async () => {
+  await refresh(); loadBt().catch(() => {});
+  await loadChart(true);
+  setInterval(pollLive, 1000);
+  setInterval(refresh, 15000);
+  setInterval(() => loadChart(false), 30000);
+})();
+</script>
+</body>
+</html>
