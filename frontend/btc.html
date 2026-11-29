@@ -81,7 +81,7 @@ th{color:var(--muted);font-weight:600}
   <div id="market-chart" class="market-chart"><div class="chart-loading" id="chart-message">Loading market data...</div></div>
   <div class="legend">
     <span>⬆ BUY / ⬇ SELL সিগন্যাল</span><span style="color:var(--green)">● TP ✔</span><span style="color:var(--red)">● SL ✖</span>
-    <span style="color:var(--gold)">● চলমান (Entry/SL/TP লাইন)</span><span>সময়: বাংলাদেশ (UTC+6)</span>
+    <span style="color:var(--gold)">● চলমান (Entry/SL/TP লাইন)</span><span>সময়: বাংলাদেশ (UTC+6)</span><span id="chartInfo"></span>
   </div>
 </div>
 
@@ -176,22 +176,59 @@ function drawSignals(list) {
   series.setMarkers(marks);
 }
 
+const FIRST_BARS = 300, MAX_REQ = 5000;
+let histReq = 0, barsKey = null, lastSigs = [];
+const toBar = (c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close });
+function paintBars() { series.setData(bars.map((c) => ({ ...c, time: c.time + OFF }))); }
+const info = () => { $("chartInfo").textContent = bars.length + " ক্যান্ডেল"; };
+
+// Newest 300 candles first (fast); later refreshes fetch only the new candles; older history loads in the background.
 async function loadChart(reset) {
   initChart();
   if (!series) { $("chart-message").textContent = "চার্ট লাইব্রেরি লোড হয়নি (ইন্টারনেট চেক করুন)"; return; }
-  const my = ++chartReq;
+  const my = ++chartReq, tf = curTf;
   try {
-    const [cd, sg] = await Promise.all([api("/api/btc/candles?tf=" + curTf), api("/api/btc/signals?limit=200")]);
+    const incremental = !reset && bars.length > 0 && barsKey === tf;
+    const url = incremental
+      ? `/api/btc/candles?tf=${tf}&bars=60&since=${bars[bars.length - 1].time - 600}`
+      : `/api/btc/candles?tf=${tf}&bars=${FIRST_BARS}`;
+    const [cd, sg] = await Promise.all([api(url), api("/api/btc/signals?limit=200")]);
     if (my !== chartReq) return;
-    bars = cd.candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
-    series.setData(bars.map((c) => ({ ...c, time: c.time + OFF })));
-    drawSignals(sg.signals);
-    if (reset) chart.timeScale().fitContent();
+    if (incremental) {
+      const map = new Map(bars.map((c) => [c.time, c]));
+      cd.candles.forEach((c) => map.set(c.time, toBar(c)));
+      bars = [...map.values()].sort((x, y) => x.time - y.time);
+    } else {
+      bars = cd.candles.map(toBar);
+    }
+    barsKey = tf;
+    paintBars();
+    lastSigs = sg.signals;
+    drawSignals(lastSigs);
+    if (reset) { chart.timeScale().fitContent(); extendHistory(tf); }
     $("chart-message").style.display = "none";
+    info();
   } catch (e) {
-    bars = []; series.setData([]); series.setMarkers([]);
+    if (reset !== false) { bars = []; barsKey = null; series.setData([]); series.setMarkers([]); }
     $("chart-message").style.display = "grid"; $("chart-message").textContent = e.message;
   }
+}
+// Background: pulls the deepest history the server can give without moving the chart the user is looking at.
+async function extendHistory(tf) {
+  const my = ++histReq;
+  try {
+    const cd = await api(`/api/btc/candles?tf=${tf}&bars=${MAX_REQ}`);
+    if (my !== histReq || tf !== curTf || barsKey !== tf) return;
+    const list = cd.candles.map(toBar);
+    if (list.length <= bars.length || !bars.length) return;
+    const range = chart.timeScale().getVisibleLogicalRange();
+    const shift = Math.max(0, list.findIndex((c) => c.time === bars[0].time));
+    bars = list;
+    paintBars();
+    if (range && shift) chart.timeScale().setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
+    drawSignals(lastSigs);
+    info();
+  } catch (e) { /* the first 300 candles are already on screen */ }
 }
 
 function applyLive(price, ts) {

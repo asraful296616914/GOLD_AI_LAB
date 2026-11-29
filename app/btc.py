@@ -523,19 +523,59 @@ async def btc_live():
             "age": round(now - LIVE["recv"], 1) if LIVE["price"] is not None else None}
 
 
+HIST = {}          # tf -> {"c": {time: candle}, "at": ts, "tried": bars, "tried_at": ts}
+HIST_LOCKS = {}
+MAX_BARS = 5000
+CHUNK_BARS = 450
+
+
+async def history(tf, bars, since=None):
+    """Newest candles come from one small request; older history is pulled in chunks once and kept in memory."""
+    m = _m()
+    step = int(tf) * 60
+    async with HIST_LOCKS.setdefault(tf, asyncio.Lock()):
+        h = HIST.setdefault(tf, {"c": {}, "at": 0.0, "tried": 0, "tried_at": 0.0})
+        now = int(time.time())
+        if not h["c"] or time.time() - h["at"] >= 8:
+            last = max(h["c"]) if h["c"] else None
+            start = last - 2 * step if last else now - CHUNK_BARS * step
+            for c in await backtest.fetch_range(m, SYMBOL, tf, start, now):
+                h["c"][c["time"]] = c
+            h["at"] = time.time()
+        if since is None and len(h["c"]) < bars and not (h["tried"] >= bars and time.time() - h["tried_at"] < 600):
+            try:
+                for _ in range(14):
+                    if len(h["c"]) >= bars or not h["c"]:
+                        break
+                    oldest = min(h["c"])
+                    chunk = await backtest.fetch_range(m, SYMBOL, tf, oldest - CHUNK_BARS * step, oldest - 1)
+                    if not chunk:
+                        break
+                    for c in chunk:
+                        h["c"][c["time"]] = c
+            except Exception:
+                logger.warning("BTC: older history could not be loaded completely")
+            h["tried"], h["tried_at"] = bars, time.time()
+        if len(h["c"]) > MAX_BARS + 500:
+            for t in sorted(h["c"])[: len(h["c"]) - MAX_BARS]:
+                h["c"].pop(t, None)
+        ordered = [h["c"][t] for t in sorted(h["c"])]
+    if since is not None:
+        return [c for c in ordered if c["time"] >= since]
+    return ordered[-bars:]
+
+
 @router.get("/api/btc/candles")
-async def btc_candles(tf: str = Query("15"), bars: int = Query(300, ge=60, le=450)):
+async def btc_candles(tf: str = Query("15"), bars: int = Query(300, ge=60, le=MAX_BARS), since: int | None = Query(None, ge=0)):
     if tf not in ("5", "15", "60"):
         raise HTTPException(status_code=400, detail="অজানা টাইমফ্রেম")
-    cached = CANDLE_CACHE.get(tf)
-    if cached and time.time() - cached[0] < 15:
-        return {"tf": tf, "candles": cached[1]}
     try:
-        candles = await _m().fetch_analysis_history(SYMBOL, tf, bars=bars)
+        candles = await history(tf, bars, since)
     except Exception as error:
         raise HTTPException(status_code=502, detail="চার্টের ডেটা আনা যায়নি — " + _why(error))
-    CANDLE_CACHE[tf] = (time.time(), candles)
-    return {"tf": tf, "candles": candles}
+    if not candles and since is None:
+        raise HTTPException(status_code=404, detail="এই মুহূর্তে ক্যান্ডেল নেই")
+    return {"tf": tf, "candles": candles, "count": len(candles), "max_bars": MAX_BARS}
 
 
 @router.get("/api/btc/signals")
