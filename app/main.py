@@ -1007,6 +1007,10 @@ from app import btc  # noqa: E402
 
 app.include_router(btc.router)
 
+from app import pa  # noqa: E402
+
+app.include_router(pa.router)
+
 
 @app.on_event("startup")
 async def start_ai_signals():

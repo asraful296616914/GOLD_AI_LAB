@@ -1371,11 +1371,12 @@ let smcSeries = [];
 let smcMarkers = [];
 let paperMarkers = [];
 let btMarkers = [];
+let paMarkers = [];
 let smcOverlayEnabled = true;
 
 function applyChartMarkers() {
     if (!candleSeries) return;
-    const all = paperMarkers.concat(smcMarkers, btMarkers).sort((a, b) => a.time - b.time);
+    const all = paperMarkers.concat(smcMarkers, btMarkers, paMarkers).sort((a, b) => a.time - b.time);
     try { candleSeries.setMarkers(all); } catch (error) { /* ignore marker errors */ }
 }
 
@@ -1930,3 +1931,12 @@ if (document.readyState === "loading") {
         setupChartZoomControls();
     }
 })();
+
+if (typeof startPaOverlay === "function") {
+    startPaOverlay({
+        container: "market-chart", buttonClass: "research-refresh-btn", offset: 0,
+        series: () => candleSeries, bars: () => currentBars,
+        params: () => selectedSymbol ? { market: "gold", resolution: selectedResolution === "240" ? "60" : selectedResolution, symbol: selectedSymbol } : null,
+        setMarks: (marks) => { paMarkers = selectedResolution === "240" ? [] : marks; applyChartMarkers(); },
+    });
+}
