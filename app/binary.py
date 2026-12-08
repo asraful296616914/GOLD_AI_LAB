@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from app.database import engine
-from app import backtest, notify
+from app import backtest, notify, binary_analytics
 
 logger = logging.getLogger("gold-ai-lab.binary")
 router = APIRouter()
@@ -31,6 +31,8 @@ AUTO = os.getenv("BINARY_AUTO", "1") == "1"
 MIN_LIVE_WIN = float(os.getenv("BINARY_MIN_LIVE_WIN", "0"))
 MIN_LIVE_TRADES = int(os.getenv("BINARY_MIN_LIVE_TRADES", "20"))
 TZ_OFFSET_H = 6  # Bangladesh time, used only for display
+# Broker return on a winning trade (0.85 = 85%). Only used for the profit / drawdown analytics, never for signals.
+PAYOUT = float(os.getenv("BINARY_PAYOUT", "0.85"))
 
 # Trading window in UTC. Asia session (and the quiet Sydney hours) are skipped:
 # London 07-16, New York 12-21 -> trade only 07:00-21:00 UTC, Monday to Friday.
@@ -859,6 +861,23 @@ async def binary_stats():
     per_strategy.sort(key=lambda x: (x["win_rate"] is None, -(x["win_rate"] or 0), -x["decided"]))
     return {"total": total, "win_rate": round(total["WIN"] / decided * 100, 1) if decided else None,
             "per_pair": per_pair, "per_strategy": per_strategy}
+
+
+@router.get("/api/binary/analytics")
+async def binary_analytics_api(pair: str = Query("")):
+    """Pro performance numbers (profit factor, drawdown, equity curve, breakdowns) from real live outcomes."""
+    if pair and pair not in PAIRS:
+        raise HTTPException(status_code=400, detail="অজানা পেয়ার")
+    names = {f"p{i}": p for i, p in enumerate(PAIRS)}
+    where, params = ("WHERE pair = :pair", {"pair": pair}) if pair else (
+        "WHERE pair IN (" + ", ".join(f":{k}" for k in names) + ")", names)
+    rows = await asyncio.to_thread(
+        db_rows,
+        "SELECT entry_time, pair, strategy, direction, expiry_min, outcome, session FROM binary_signals "
+        f"{where} AND outcome IN ('WIN', 'LOSS', 'DRAW')",
+        params,
+    )
+    return binary_analytics.compute(rows, PAYOUT)
 
 
 @router.get("/api/binary/candles")
