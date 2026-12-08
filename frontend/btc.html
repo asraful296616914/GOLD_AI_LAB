@@ -103,6 +103,7 @@ th{color:var(--muted);font-weight:600}
   <div class="scroll"><table id="sigTable"></table></div>
 </div>
 
+<script src="/static/pa.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -155,13 +156,13 @@ function initChart() {
 const OUT = { WIN: ["#35d69a", "TP ✔"], LOSS: ["#ff6b75", "SL ✖"], EXPIRED: ["#64748b", "শেষ"], OPEN: ["#e6b95f", "চলমান"] };
 const tfLabel = { "5": "M5", "15": "M15", "60": "H1" };
 
-let signalMarks = [], smcMarks = [], smcLines = [], smcData = null, smcOn = true;
+let paMarks = [], signalMarks = [], smcMarks = [], smcLines = [], smcData = null, smcOn = true;
 const SMC_LOOK = {
   OB: { bull: "#22c55e", bear: "#ef4444", style: 0, width: 2 },
   FVG: { bull: "#38bdf8", bear: "#f97316", style: 2, width: 1 },
   SD: { bull: "#a3e635", bear: "#e879f9", style: 3, width: 1 },
 };
-function applyMarkers() { series.setMarkers(signalMarks.concat(smcMarks).sort((a, b) => a.time - b.time)); }
+function applyMarkers() { series.setMarkers(signalMarks.concat(smcMarks, paMarks).sort((a, b) => a.time - b.time)); }
 function clearSmc() {
   smcLines.forEach((l) => { try { chart.removeSeries(l); } catch (e) {} });
   smcLines = []; smcMarks = [];
@@ -392,6 +393,12 @@ async function refresh() {
   setInterval(refresh, 15000);
   setInterval(() => loadChart(false), 30000);
 })();
+startPaOverlay({
+  container: "market-chart", buttonClass: "alt", offset: OFF,
+  series: () => series, bars: () => (barsKey === curTf ? bars : []),
+  params: () => ({ market: "btc", resolution: curTf }),
+  setMarks: (marks) => { paMarks = marks; applyMarkers(); },
+});
 </script>
 </body>
 </html>
