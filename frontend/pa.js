@@ -1,6 +1,6 @@
 // Price Action Pro overlay, shared by the gold and BTC charts
 function startPaOverlay(cfg) {
-    let on = true, data = null, key = "", fetchedAt = 0, busy = false, lines = [], box = null, button = null;
+    let on = true, data = null, key = "", busy = false, lines = [], box = null, button = null;
     const clear = () => { lines.forEach((l) => { try { cfg.series().removePriceLine(l); } catch (e) {} }); lines = []; };
     function draw() {
         const series = cfg.series(), bars = cfg.bars();
@@ -13,7 +13,7 @@ function startPaOverlay(cfg) {
                 if (!times.has(s.time)) return;
                 const buy = s.direction === 1;
                 marks.push({ time: s.time + cfg.offset, position: buy ? "belowBar" : "aboveBar", color: buy ? "#14b8a6" : "#f43f5e",
-                    shape: buy ? "arrowUp" : "arrowDown", text: buy ? "PA BUY" : "PA SELL" });
+                    shape: buy ? "arrowUp" : "arrowDown", text: (buy ? "PA BUY" : "PA SELL") + (s.live ? " (live)" : "") });
             });
             const s = data.signals[data.signals.length - 1];
             if (s && s.open) {
@@ -40,21 +40,21 @@ function startPaOverlay(cfg) {
             container.parentElement.insertBefore(button, container);
             container.parentElement.insertBefore(box, container);
         }
-        const params = cfg.params();
-        if (params && !busy) {
+        const params = cfg.params(), bars = cfg.bars(), bar = bars[bars.length - 1];
+        if (on && params && !busy && !document.hidden) {
             const next = new URLSearchParams(params).toString();
-            if (next !== key || Date.now() - fetchedAt > 30000) {
-                if (next !== key) data = null;
-                key = next; fetchedAt = Date.now(); busy = true;
-                try {
-                    const res = await fetch(`/api/pa/signals?${next}`, { cache: "no-store" });
-                    if (res.ok) data = await res.json();
-                } catch (e) { console.warn("PA overlay unavailable:", e); }
-                busy = false;
-            }
+            if (next !== key) { data = null; key = next; }
+            const query = new URLSearchParams(params);
+            if (bar) Object.entries({ live_time: bar.time, o: bar.open, h: bar.high, l: bar.low, c: bar.close }).forEach(([k, v]) => query.set(k, v));
+            busy = true;
+            try {
+                const res = await fetch(`/api/pa/signals?${query}`, { cache: "no-store" });
+                if (res.ok && next === key) data = await res.json();
+            } catch (e) { console.warn("PA overlay unavailable:", e); }
+            busy = false;
         }
         draw();
     }
-    setInterval(tick, 3000);
+    setInterval(tick, 1000);
     tick();
 }
