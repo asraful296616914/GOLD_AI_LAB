@@ -41,6 +41,26 @@ th{color:var(--muted);font-weight:600}
 @keyframes fu{from{background:rgba(34,197,94,.35)}to{background:transparent}}
 @keyframes fd{from{background:rgba(239,68,68,.35)}to{background:transparent}}
 .legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted);margin-top:8px}
+.kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+.kpi{background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.kpi small{display:block;color:var(--muted);font-size:11px;letter-spacing:.04em;margin-bottom:4px}
+.kpi b{font-size:20px}
+.kpi.pos b{color:var(--green)}.kpi.neg b{color:var(--red)}
+#eq{height:220px;width:100%;margin-top:10px}
+.form{display:flex;gap:3px;flex-wrap:wrap;margin-top:8px}
+.form i{width:14px;height:14px;border-radius:3px;display:block}
+.form i.W{background:var(--green)}.form i.L{background:var(--red)}.form i.D{background:var(--gray)}
+.hours{display:grid;grid-template-columns:repeat(12,1fr);gap:4px;margin-top:6px}
+.hours div{border-radius:6px;padding:6px 0;text-align:center;font-size:11px;background:rgba(100,116,139,.18);color:var(--muted)}
+.hours div.g{background:rgba(34,197,94,.25);color:var(--green)}.hours div.r{background:rgba(239,68,68,.22);color:var(--red)}
+.hours div span{display:block;font-size:10px;opacity:.8}
+.two{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:14px}
+.wrbar{display:inline-block;width:70px;height:6px;background:var(--line);border-radius:99px;vertical-align:middle;margin-left:6px;overflow:hidden}
+.wrbar i{display:block;height:100%}
+.warn{background:rgba(245,185,66,.1);border:1px solid rgba(245,185,66,.35);color:var(--gold);border-radius:8px;padding:8px 10px;font-size:12px;margin-top:10px}
+button.sm{padding:6px 10px;font-size:12px}
+th.sortable{cursor:pointer;user-select:none}th.sortable:hover{color:var(--gold)}
+@media(max-width:560px){body{padding:10px}.hours{grid-template-columns:repeat(8,1fr)}}
 </style>
 </head>
 <body>
@@ -59,6 +79,23 @@ th{color:var(--muted);font-weight:600}
   <div class="card"><h2>মোট সিগন্যাল</h2><div class="big" id="appr">-</div><div class="muted" id="apprSub"></div></div>
   <div class="card"><h2>লাইভ জয়ের হার</h2><div class="big" id="wr">-</div><div class="muted" id="wrSub"></div></div>
   <div class="card"><h2>শেষ স্ক্যান</h2><div class="big" id="scan">-</div><div class="muted" id="scanSub"></div></div>
+</div>
+
+<div class="card" id="proCard">
+  <div class="row" style="justify-content:space-between;margin-bottom:10px">
+    <h2 style="margin:0">প্রো পারফরম্যান্স (লাইভ ফলাফল থেকে)</h2>
+    <span class="muted" id="proNote"></span>
+  </div>
+  <div class="kpis" id="proKpis"></div>
+  <div class="warn" id="proWarn" style="display:none"></div>
+  <div class="muted" id="proCi" style="margin-top:10px"></div>
+  <div class="form" id="proForm" title="শেষ ২০ ট্রেড"></div>
+  <div id="eq"></div>
+  <div class="two">
+    <div><h2>ঘণ্টা অনুযায়ী জয়ের হার (বাংলাদেশ সময়)</h2><div class="hours" id="proHours"></div>
+      <div class="muted" style="margin-top:6px;font-size:11px">সবুজ = ব্রেকইভেনের উপরে · লাল = নিচে · ধূসর = ডেটা কম</div></div>
+    <div><h2>বিশ্লেষণ</h2><div class="scroll"><table id="proTable"></table></div></div>
+  </div>
 </div>
 
 <div class="card">
@@ -108,13 +145,17 @@ th{color:var(--muted);font-weight:600}
 <div class="card">
   <div class="row" style="justify-content:space-between;margin-bottom:10px">
     <h2 style="margin:0">সিগন্যাল</h2>
-    <select id="pairSel"><option value="">সব পেয়ার</option></select>
+    <div class="row">
+      <select id="outSel"><option value="">সব ফলাফল</option><option value="OPEN">চলমান</option><option value="WIN">জয়</option><option value="LOSS">হার</option><option value="DRAW">ড্র</option></select>
+      <select id="pairSel"><option value="">সব পেয়ার</option></select>
+      <button class="alt sm" id="csvBtn">⬇ CSV</button>
+    </div>
   </div>
   <div class="scroll"><table id="sigTable"></table></div>
 </div>
 
 <div class="card">
-  <h2>কৌশলভিত্তিক লাইভ ফলাফল (আসল সিগন্যালের ফলাফল)</h2>
+  <h2>কৌশলভিত্তিক লাইভ ফলাফল (ছায়া সিগন্যাল সহ: যেগুলো পাঠানো হয়নি সেগুলোর ফলাফলও কৌশলের রেকর্ডে গোনা হয়)</h2>
   <div class="scroll"><table id="stratTable"></table></div>
 </div>
 
@@ -123,6 +164,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let PAIRS = [];
 let BT = null;
+let lastRows = [], BE = null, eqChart = null, eqSeries = null;
 
 function bdTime(ts) {
   const d = new Date((ts + 6 * 3600) * 1000);
@@ -167,7 +209,7 @@ async function loadStatus() {
   if ($("pairSel").options.length === 1) {
     PAIRS.forEach((p) => $("pairSel").insertAdjacentHTML("beforeend", `<option>${esc(p)}</option>`));
   }
-  $("about").innerHTML = `${esc(PAIRS.length)}টি মার্কেট (M5) · এক্সপায়ারি ${esc(s.expiries_min.join(" / "))} মিনিট · ট্রেড হয় <b>${esc(s.session_window_utc)} UTC</b> (লন্ডন + নিউ ইয়র্ক, এশিয়া সেশন বাদ) · কোনো ব্যাকটেস্ট নেই: সব কৌশলের সিগন্যাল যায়, সাথে কৌশলের নিজের লাইভ রেকর্ড দেখানো হয়।`;
+  $("about").innerHTML = `${esc(PAIRS.length)}টি মার্কেট (M5) · এক্সপায়ারি ${esc(s.expiries_min.join(" / "))} মিনিট · ট্রেড হয় <b>${esc(s.session_window_utc)} UTC</b> (লন্ডন + নিউ ইয়র্ক, এশিয়া সেশন বাদ) · ৫ / ১০ / ১৫ মিনিট প্রতিটা নিজের ক্যান্ডেলে আলাদা বিশ্লেষণ হয় (এক্সপায়ারি = ওই টাইমফ্রেম)। একাধিক কনফার্মেশন একসাথে এলে লাইভ রেকর্ডে সেরা কৌশলের একটাই সিগন্যাল যায়; বাকিগুলো চুপচাপ ছায়া হিসেবে সেভ হয় (পাঠানো হয় না, আসল P&L-এ গোনা হয় না)।`;
   $("sess").innerHTML = `<span class="badge ${s.session_open ? "ok" : "bad"}">${s.session_open ? "চালু" : "বন্ধ"}</span>`;
   $("sessSub").textContent = s.session_now;
 
@@ -189,27 +231,126 @@ async function loadStats() {
 
 async function loadSignals() {
   const pair = $("pairSel").value;
-  const data = await api("/api/binary/signals?limit=60" + (pair ? "&pair=" + encodeURIComponent(pair) : ""));
-  const rows = data.signals.map((r) => `<tr>
+  const data = await api("/api/binary/signals?limit=200" + (pair ? "&pair=" + encodeURIComponent(pair) : ""));
+  lastRows = data.signals;
+  const want = $("outSel").value;
+  const now = Math.floor(Date.now() / 1000);
+  const rows = data.signals.filter((r) => !want || r.outcome === want).slice(0, 80).map((r) => `<tr>
     <td>${esc(bdTime(r.entry_time))}</td><td><b>${esc(r.pair)}</b></td>
     <td><span class="badge ${r.direction}">${r.direction === "BUY" ? "CALL ⬆" : "PUT ⬇"}</span></td>
     <td>${esc(r.expiry_min)}m</td><td>${esc(r.strategy)}</td>
     <td>${r.bt_trades ? esc(r.bt_win) + "% (" + esc(r.bt_trades) + ")" : "নতুন"}</td>
-    <td><span class="badge ${esc(r.outcome)}">${esc(r.outcome)}</span></td>
+    <td><span class="badge ${esc(r.outcome)}">${esc(r.outcome)}</span>${r.outcome === "OPEN" && r.expire_time > now ? ` <span class="muted">${Math.max(0, Math.ceil((r.expire_time - now) / 60))}m বাকি</span>` : ""}</td>
     <td>${r.telegram_sent ? "✔" : "-"}</td></tr>`).join("");
   $("sigTable").innerHTML = `<tr><th>এন্ট্রি (BD)</th><th>পেয়ার</th><th>দিক</th><th>এক্সপায়ারি</th><th>কৌশল</th><th>লাইভ রেকর্ড</th><th>ফলাফল</th><th>TG</th></tr>`
     + (rows || `<tr><td colspan="8" class="muted">এখনো কোনো সিগন্যাল আসেনি</td></tr>`);
 }
 
+let stratList = [], stratSort = { k: "win_rate", dir: -1 };
 function renderStrat(list) {
-  const rows = (list || []).slice(0, 200).map((r) => `<tr><td><b>${esc(r.strategy)}</b></td><td>${esc(r.expiry_min)}m</td>
+  if (list) stratList = list;
+  const { k, dir } = stratSort;
+  const sorted = stratList.slice().sort((a, b) => {
+    const x = a[k] == null ? -1 : a[k], y = b[k] == null ? -1 : b[k];
+    return typeof x === "string" ? dir * x.localeCompare(y) : dir * (x - y);
+  });
+  const rows = sorted.slice(0, 200).map((r) => {
+    const wr = r.win_rate, good = wr != null && BE != null && wr >= BE;
+    const small = r.decided < 30;
+    return `<tr><td><b>${esc(r.strategy)}</b></td><td>${esc(r.expiry_min)}m</td>
     <td>${esc(r.win)}</td><td>${esc(r.loss)}</td><td>${esc(r.draw)}</td><td>${esc(r.open)}</td>
-    <td><b>${r.win_rate == null ? "-" : esc(r.win_rate) + "%"}</b></td></tr>`).join("");
-  $("stratTable").innerHTML = `<tr><th>কৌশল</th><th>এক্সপায়ারি</th><th>জয়</th><th>হার</th><th>ড্র</th><th>চলমান</th><th>জয়ের হার</th></tr>`
+    <td><b>${wr == null ? "-" : esc(wr) + "%"}</b><span class="wrbar"><i style="width:${wr == null ? 0 : Math.min(100, wr)}%;background:${good ? "var(--green)" : "var(--red)"}"></i></span>
+    ${small ? `<span class="badge NEUTRAL" title="৩০টির কম ট্রেড: এই হার নির্ভরযোগ্য নয়">নমুনা কম</span>` : ""}</td></tr>`;
+  }).join("");
+  const th = (key, label) => `<th class="sortable" data-k="${key}">${label}${stratSort.k === key ? (stratSort.dir < 0 ? " ▼" : " ▲") : ""}</th>`;
+  $("stratTable").innerHTML = `<tr>${th("strategy", "কৌশল")}${th("expiry_min", "এক্সপায়ারি")}${th("win", "জয়")}${th("loss", "হার")}${th("draw", "ড্র")}${th("open", "চলমান")}${th("win_rate", "জয়ের হার")}</tr>`
     + (rows || `<tr><td colspan="7" class="muted">এখনো কোনো ফলাফল নেই</td></tr>`);
+  $("stratTable").querySelectorAll("th.sortable").forEach((el) => {
+    el.onclick = () => { stratSort = { k: el.dataset.k, dir: stratSort.k === el.dataset.k ? -stratSort.dir : -1 }; renderStrat(); };
+  });
 }
 
-$("pairSel").onchange = () => { if ($("pairSel").value) selectPair($("pairSel").value); else { loadSignals(); } };
+// ---------------- pro analytics
+const unit = (v) => (v > 0 ? "+" : "") + v + "u";
+function kpi(label, value, cls, title) { return `<div class="kpi ${cls || ""}" title="${esc(title || "")}"><small>${esc(label)}</small><b>${esc(value)}</b></div>`; }
+function initEq() {
+  if (eqChart || !window.LightweightCharts) return;
+  eqChart = LightweightCharts.createChart($("eq"), {
+    height: 220, autoSize: true,
+    layout: { background: { color: "#0f1626" }, textColor: "#8a96b0" },
+    grid: { vertLines: { color: "#1c2740" }, horzLines: { color: "#1c2740" } },
+    rightPriceScale: { borderColor: "#1c2740" }, timeScale: { borderColor: "#1c2740", timeVisible: true, secondsVisible: false },
+  });
+  eqSeries = eqChart.addAreaSeries({ lineColor: "#f5b942", topColor: "rgba(245,185,66,.35)", bottomColor: "rgba(245,185,66,0)", lineWidth: 2 });
+}
+function rateCls(b) { return b.small || b.win_rate == null ? "" : (b.win_rate >= (BE || 0) ? "up" : "dn"); }
+async function loadAnalytics() {
+  const pair = $("pairSel").value;
+  const a = await api("/api/binary/analytics" + (pair ? "?pair=" + encodeURIComponent(pair) : ""));
+  BE = a.breakeven;
+  $("proNote").textContent = `ট্রেড ${a.decided} · পেআউট ${Math.round(a.payout * 100)}% ধরে (১ ইউনিট ঝুঁকি)`;
+  const pf = a.profit_factor, st = a.streak;
+  $("proKpis").innerHTML = [
+    kpi("প্রফিট ফ্যাক্টর", pf == null ? "-" : pf, pf != null && pf >= 1 ? "pos" : (pf != null ? "neg" : ""), "মোট লাভ ÷ মোট ক্ষতি। ১ এর উপরে মানে লাভে আছে"),
+    kpi("মোট P&L", unit(a.pnl), a.pnl > 0 ? "pos" : (a.pnl < 0 ? "neg" : ""), "১ ইউনিট = প্রতি ট্রেডে ঝুঁকি"),
+    kpi("প্রতি ট্রেডে গড়", a.expectancy == null ? "-" : unit(a.expectancy), a.expectancy > 0 ? "pos" : (a.expectancy < 0 ? "neg" : ""), "Expectancy"),
+    kpi("সর্বোচ্চ ড্রডাউন", a.max_drawdown + "u", "", "শীর্ষ থেকে সবচেয়ে বড় পতন"),
+    kpi("এখনকার ড্রডাউন", a.drawdown_now + "u", a.drawdown_now > 0 ? "neg" : "", ""),
+    kpi("স্ট্রিক", st.current ? st.current + (st.current_kind === "WIN" ? " জয়" : " হার") : "-", st.current_kind === "WIN" ? "pos" : (st.current_kind === "LOSS" ? "neg" : ""), `সেরা ${st.best_win} জয় · সবচেয়ে খারাপ ${st.best_loss} হার`),
+    kpi("ব্রেকইভেনের চেয়ে", a.edge == null ? "-" : (a.edge > 0 ? "+" : "") + a.edge + "%", a.edge > 0 ? "pos" : (a.edge < 0 ? "neg" : ""), "জয়ের হার − ব্রেকইভেন হার"),
+  ].join("");
+  const ci = a.win_rate_ci;
+  $("proCi").textContent = a.decided
+    ? `জয়ের হার ${a.win_rate}%` + (ci ? ` (৯৫% আস্থাসীমা ${ci[0]}–${ci[1]}%)` : "") + ` · এই পেআউটে লাভের জন্য দরকার কমপক্ষে ${a.breakeven}%`
+    : `এখনো কোনো শেষ হওয়া ট্রেড নেই · এই পেআউটে লাভের জন্য দরকার কমপক্ষে ${a.breakeven}%`;
+  const w = $("proWarn");
+  if (!a.reliable) { w.style.display = "block"; w.textContent = `মাত্র ${a.decided}টি ট্রেড: ${a.min_sample}টির কম নমুনায় জয়ের হার ভাগ্যের উপর বেশি নির্ভর করে, তাই এখনই সিদ্ধান্ত নেবেন না।`; }
+  else if (a.edge != null && a.edge <= 0) { w.style.display = "block"; w.textContent = "জয়ের হার ব্রেকইভেনের নিচে বা সমান: এই পেআউটে লাইভ ফলাফল এখন পর্যন্ত লাভজনক নয়।"; }
+  else w.style.display = "none";
+  $("proForm").innerHTML = a.last20.map((o) => `<i class="${o === "WIN" ? "W" : (o === "LOSS" ? "L" : "D")}" title="${esc(o)}"></i>`).join("");
+
+  initEq();
+  if (eqSeries) {
+    const seen = new Set(), pts = [];
+    a.equity.forEach((p) => { const t = p.t + OFF; if (!seen.has(t)) { seen.add(t); pts.push({ time: t, value: p.v }); } });
+    eqSeries.setData(pts);
+    eqChart.timeScale().fitContent();
+  }
+  $("eq").style.display = a.equity.length ? "block" : "none";
+
+  const hrs = Array.from({ length: 24 }, (_, h) => a.by_hour.find((x) => x.key === h));
+  $("proHours").innerHTML = hrs.map((b, h) => {
+    const cls = !b || b.small || b.win_rate == null ? "" : (b.win_rate >= (BE || 0) ? "g" : "r");
+    return `<div class="${cls}" title="${b ? esc(b.win + " জয় / " + b.loss + " হার") : "ডেটা নেই"}">${String(h).padStart(2, "0")}<span>${b && b.win_rate != null ? Math.round(b.win_rate) : "-"}</span></div>`;
+  }).join("");
+
+  const sec = (title, list, lab) => `<tr><th colspan="4" style="color:var(--gold)">${title}</th></tr>` + (list.length ? list.map((b) =>
+    `<tr><td>${esc(lab(b.key))}</td><td>${esc(b.win)}/${esc(b.loss)}</td><td class="${rateCls(b)}">${b.win_rate == null ? "-" : esc(b.win_rate) + "%"}${b.small ? " ⚠" : ""}</td><td>${esc(unit(b.pnl))}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">ডেটা নেই</td></tr>`);
+  $("proTable").innerHTML = `<tr><th></th><th>জয়/হার</th><th>হার</th><th>P&L</th></tr>`
+    + sec("দিক", a.by_direction, (k) => (k === "BUY" ? "CALL ⬆" : "PUT ⬇"))
+    + sec("এক্সপায়ারি", a.by_expiry, (k) => k + " মিনিট")
+    + sec("সেশন", a.by_session, (k) => k)
+    + sec("পেয়ার", a.by_pair, (k) => k);
+}
+
+function csvCell(v) {
+  let s = String(v ?? "");
+  if (/^[=+\-@]/.test(s)) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+$("csvBtn").onclick = () => {
+  const head = ["entry_time_bd", "pair", "direction", "expiry_min", "strategy", "entry_price", "exit_price", "outcome"];
+  const lines = [head.join(",")].concat(lastRows.map((r) => [bdTime(r.entry_time), r.pair, r.direction, r.expiry_min, r.strategy, r.entry_price, r.exit_price, r.outcome].map(csvCell).join(",")));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" }));
+  a.download = "binary_signals.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+$("outSel").onchange = () => loadSignals();
+
+$("pairSel").onchange = () => { if ($("pairSel").value) selectPair($("pairSel").value); else { loadSignals(); } loadAnalytics().catch(() => {}); };
 $("runScan").onclick = async () => {
   try { $("runScan").disabled = true; const r = await post("/api/binary/scan"); $("msg").textContent = "স্ক্যান: " + JSON.stringify(r); refresh(); }
   catch (e) { $("msg").textContent = e.message; }
@@ -402,7 +543,7 @@ async function pollLive() {
 async function refresh() {
   try {
     const s = await loadStatus();
-    await Promise.all([loadStats(), loadSignals()]);
+    await Promise.all([loadStats(), loadSignals(), loadAnalytics().catch(() => {})]);
   } catch (e) { $("msg").textContent = e.message; }
 }
 (async () => {

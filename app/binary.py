@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from app.database import engine
-from app import backtest, notify
+from app import backtest, notify, binary_analytics
 
 logger = logging.getLogger("gold-ai-lab.binary")
 router = APIRouter()
@@ -31,6 +31,8 @@ AUTO = os.getenv("BINARY_AUTO", "1") == "1"
 MIN_LIVE_WIN = float(os.getenv("BINARY_MIN_LIVE_WIN", "0"))
 MIN_LIVE_TRADES = int(os.getenv("BINARY_MIN_LIVE_TRADES", "20"))
 TZ_OFFSET_H = 6  # Bangladesh time, used only for display
+# Broker return on a winning trade (0.85 = 85%). Only used for the profit / drawdown analytics, never for signals.
+PAYOUT = float(os.getenv("BINARY_PAYOUT", "0.85"))
 
 # Trading window in UTC. Asia session (and the quiet Sydney hours) are skipped:
 # London 07-16, New York 12-21 -> trade only 07:00-21:00 UTC, Monday to Friday.
@@ -44,6 +46,7 @@ DDL = [
     "expire_time BIGINT NOT NULL, entry_price DOUBLE PRECISION NOT NULL, exit_price DOUBLE PRECISION, "
     "outcome TEXT NOT NULL DEFAULT 'OPEN', resolved_at BIGINT, bt_win DOUBLE PRECISION, bt_trades INTEGER, "
     "oos_win DOUBLE PRECISION, session TEXT, telegram_sent BOOLEAN DEFAULT FALSE)",
+    "ALTER TABLE binary_signals ADD COLUMN IF NOT EXISTS shadow BOOLEAN NOT NULL DEFAULT FALSE",
     "DROP INDEX IF EXISTS binary_signals_pair_candle",
     "CREATE UNIQUE INDEX IF NOT EXISTS binary_signals_unique ON binary_signals (pair, candle_time, strategy, expiry_min)",
 ]
@@ -248,7 +251,7 @@ def format_signal(row):
     d = decimals(row["pair"])
     lines = [
         f"{'🟢' if up else '🔴'} <b>বাইনারি সিগন্যাল: {'CALL ⬆️' if up else 'PUT ⬇️'}</b>",
-        f"📌 পেয়ার: <b>{_esc(row['pair'])}</b> · M5",
+        f"📌 পেয়ার: <b>{_esc(row['pair'])}</b> · M{row['expiry_min']} বিশ্লেষণ",
         f"⏱ এন্ট্রি: <b>{bd_time(row['entry_time'])}</b> (বাংলাদেশ সময়) · এক্সপায়ারি: <b>{row['expiry_min']} মিনিট</b>",
         f"💰 ক্যান্ডেল ক্লোজ: <code>{row['entry_price']:.{d}f}</code>",
         f"🧠 কৌশল: <b>{_esc(row['strategy'])}</b>",
@@ -370,10 +373,10 @@ async def tg_send(text_value, kind):
 def insert_signal(row):
     result = db_exec(
         "INSERT INTO binary_signals (created_at, pair, strategy, direction, expiry_min, candle_time, entry_time, expire_time, "
-        "entry_price, bt_win, bt_trades, oos_win, session) VALUES (:created_at, :pair, :strategy, :direction, :expiry_min, "
-        ":candle_time, :entry_time, :expire_time, :entry_price, :bt_win, :bt_trades, :oos_win, :session) "
+        "entry_price, bt_win, bt_trades, oos_win, session, shadow) VALUES (:created_at, :pair, :strategy, :direction, :expiry_min, "
+        ":candle_time, :entry_time, :expire_time, :entry_price, :bt_win, :bt_trades, :oos_win, :session, :shadow) "
         "ON CONFLICT (pair, candle_time, strategy, expiry_min) DO NOTHING",
-        row,
+        {"shadow": False, **row},
     )
     return result.rowcount == 1
 
@@ -394,8 +397,30 @@ async def live_records(pair):
             for k, v in raw.items() if v["WIN"] + v["LOSS"]}
 
 
+async def recent_m5(m, symbol, now, bars=900):
+    """Newest closed-or-forming M5 candles, fetched in 450-candle chunks (newest chunk first, so M5 still works if an older chunk fails)."""
+    out, end = {}, now
+    for n in range((bars + 449) // 450):
+        start = end - 450 * BAR_SEC
+        try:
+            chunk = await backtest.fetch_range(m, symbol, BASE_TF, start, end)
+        except Exception:
+            if n == 0:
+                raise
+            break
+        for c in chunk:
+            out[c["time"]] = c
+        end = start
+    return [out[k] for k in sorted(out)]
+
+
 async def scan_pair(m, sg, pair, symbol, now):
-    candles = await backtest.fetch_range(m, symbol, BASE_TF, now - 450 * BAR_SEC, now)
+    """Each timeframe (M5 / M10 / M15) is analysed on its own candles, right when one of its candles closes.
+
+    A strategy only trades on the timeframe where it confirms, and the expiry equals that timeframe (one candle).
+    If several confirmations arrive together, only the single best one is sent (see binary_analytics.pick_best).
+    """
+    candles = await recent_m5(m, symbol, now)
     candles = [c for c in candles if c["time"] + BAR_SEC <= now]
     candles.sort(key=lambda c: c["time"])
     if len(candles) < 100:
@@ -409,39 +434,66 @@ async def scan_pair(m, sg, pair, symbol, now):
         htf = [c for c in htf if c["time"] + 3600 <= close_time]
     except Exception:
         htf = []
-    window = candles[-WINDOW:]
-    atr = m.calculate_atr(window)
-    if not atr:
-        return []
-    found = gather(m, sg, window, htf[-160:] if htf else None, atr)
-    if not found:
-        return []
-    # a strategy waits 3 candles after its previous signal
-    recent = await asyncio.to_thread(
-        db_rows,
-        "SELECT DISTINCT strategy FROM binary_signals WHERE pair = :pair AND candle_time > :since AND candle_time < :current",
-        {"pair": pair, "since": last["time"] - max(EXPIRIES) * BAR_SEC, "current": last["time"]},
-    )
-    blocked = {r["strategy"] for r in recent}
+    done = await asyncio.to_thread(
+        db_rows, "SELECT 1 FROM binary_signals WHERE pair = :pair AND entry_time = :t AND shadow = FALSE LIMIT 1",
+        {"pair": pair, "t": close_time})
+    if done:
+        return []  # this candle close already produced its one real signal (e.g. a manual scan ran first)
     records = await live_records(pair)
-    picks = []
-    for strategy, direction in found.items():
-        if strategy in blocked:
+    candidates = []
+    for k in EXPIRIES:
+        tf = k * 5
+        size = tf * 60
+        if close_time % size:
+            continue  # this timeframe's candle has not closed yet
+        series = aggregate(candles, tf)
+        need = tf // 5
+        if len(series) < 60 or series[-1]["time"] + size != close_time or \
+                sum(1 for c in candles[-need:] if c["time"] >= series[-1]["time"]) != need:
+            continue  # not enough history, or the newest candle has a missing M5 piece
+        window = series[-WINDOW:]
+        atr = m.calculate_atr(window)
+        if not atr:
             continue
-        for k in EXPIRIES:
-            rec = records.get((strategy, k * 5))
+        found = gather(m, sg, window, htf[-160:] if htf else None, atr)
+        if not found:
+            continue
+        # a strategy waits ~15 minutes after its previous signal on the same timeframe
+        recent = await asyncio.to_thread(
+            db_rows,
+            "SELECT DISTINCT strategy FROM binary_signals WHERE pair = :pair AND expiry_min = :e "
+            "AND entry_time > :since AND entry_time < :now_close",
+            {"pair": pair, "e": tf, "since": close_time - 900, "now_close": close_time},
+        )
+        blocked = {r["strategy"] for r in recent}
+        for strategy, direction in found.items():
+            if strategy in blocked:
+                continue
+            rec = records.get((strategy, tf))
             if MIN_LIVE_WIN and rec and rec["trades"] >= MIN_LIVE_TRADES and rec["win"] < MIN_LIVE_WIN:
                 continue  # optional filter on the strategy's own live results
-            picks.append((rec["win"] if rec else -1.0, rec["trades"] if rec else 0, strategy, direction, k, rec))
-    picks.sort(key=lambda p: (p[0], p[1]), reverse=True)
-    return [{
-        "created_at": int(now), "pair": pair, "strategy": strategy, "direction": direction,
-        "expiry_min": k * 5, "candle_time": last["time"], "entry_time": close_time,
-        "expire_time": close_time + k * BAR_SEC, "entry_price": last["close"],
-        # these two columns now hold the strategy's LIVE record at signal time (no backtests any more)
-        "bt_win": rec["win"] if rec else None, "bt_trades": rec["trades"] if rec else 0, "oos_win": None,
-        "session": session_name(close_time),
-    } for _w, _t, strategy, direction, k, rec in picks]
+            candidates.append({"strategy": strategy, "direction": direction, "tf": tf, "rec": rec,
+                               "candle_time": series[-1]["time"]})
+    best = binary_analytics.pick_best(candidates)
+    if not best:
+        return []
+
+    def build(c, shadow):
+        rec = c["rec"]
+        return {
+            "created_at": int(now), "pair": pair, "strategy": c["strategy"], "direction": c["direction"],
+            "expiry_min": c["tf"], "candle_time": c["candle_time"], "entry_time": close_time,
+            "expire_time": close_time + c["tf"] * 60, "entry_price": last["close"],
+            # these two columns hold the strategy's LIVE record at signal time (no backtests)
+            "bt_win": rec["win"] if rec else None, "bt_trades": rec["trades"] if rec else 0, "oos_win": None,
+            "session": session_name(close_time), "shadow": shadow,
+        }
+
+    # The best confirmation is the real signal. The others are saved as "shadow" signals: never sent, never counted in the
+    # real P&L, but their outcomes still build each strategy's live record, so new strategies are not starved of data.
+    rows = [build(best, False)]
+    rows += [build(c, True) for c in candidates if c is not best]
+    return rows
 
 
 async def scan_once():
@@ -467,7 +519,7 @@ async def scan_once():
                     continue
                 fresh = []
                 for row in rows or []:
-                    if await asyncio.to_thread(insert_signal, row):
+                    if await asyncio.to_thread(insert_signal, row) and not row.get("shadow"):
                         fresh.append(row)
                 if not fresh:
                     continue
@@ -810,7 +862,7 @@ async def binary_scan(request: Request):
 
 
 @router.get("/api/binary/signals")
-async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query("")):
+async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query(""), shadow: bool = Query(False)):
     if pair and pair not in PAIRS:
         raise HTTPException(status_code=400, detail="অজানা পেয়ার")
     if pair:
@@ -818,6 +870,8 @@ async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query
     else:
         names = {f"p{i}": p for i, p in enumerate(PAIRS)}
         where, params = "WHERE pair IN (" + ", ".join(f":{k}" for k in names) + ")", {**names, "limit": limit}
+    if not shadow:
+        where += " AND shadow = FALSE"  # shadow signals were never sent, so they are hidden unless asked for
     rows = await asyncio.to_thread(db_rows, f"SELECT * FROM binary_signals {where} ORDER BY id DESC LIMIT :limit", params)
     return {"signals": rows}
 
@@ -826,7 +880,7 @@ async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query
 async def binary_stats():
     rows = await asyncio.to_thread(
         db_rows,
-        "SELECT pair, outcome, COUNT(*) AS n FROM binary_signals GROUP BY pair, outcome",
+        "SELECT pair, outcome, COUNT(*) AS n FROM binary_signals WHERE shadow = FALSE GROUP BY pair, outcome",
     )
     total = {"WIN": 0, "LOSS": 0, "DRAW": 0, "OPEN": 0, "VOID": 0}
     per_pair = {}
@@ -859,6 +913,23 @@ async def binary_stats():
     per_strategy.sort(key=lambda x: (x["win_rate"] is None, -(x["win_rate"] or 0), -x["decided"]))
     return {"total": total, "win_rate": round(total["WIN"] / decided * 100, 1) if decided else None,
             "per_pair": per_pair, "per_strategy": per_strategy}
+
+
+@router.get("/api/binary/analytics")
+async def binary_analytics_api(pair: str = Query("")):
+    """Pro performance numbers (profit factor, drawdown, equity curve, breakdowns) from real live outcomes."""
+    if pair and pair not in PAIRS:
+        raise HTTPException(status_code=400, detail="অজানা পেয়ার")
+    names = {f"p{i}": p for i, p in enumerate(PAIRS)}
+    where, params = ("WHERE pair = :pair", {"pair": pair}) if pair else (
+        "WHERE pair IN (" + ", ".join(f":{k}" for k in names) + ")", names)
+    rows = await asyncio.to_thread(
+        db_rows,
+        "SELECT entry_time, pair, strategy, direction, expiry_min, outcome, session FROM binary_signals "
+        f"{where} AND shadow = FALSE AND outcome IN ('WIN', 'LOSS', 'DRAW')",
+        params,
+    )
+    return binary_analytics.compute(rows, PAYOUT)
 
 
 @router.get("/api/binary/candles")
