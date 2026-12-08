@@ -46,6 +46,7 @@ DDL = [
     "expire_time BIGINT NOT NULL, entry_price DOUBLE PRECISION NOT NULL, exit_price DOUBLE PRECISION, "
     "outcome TEXT NOT NULL DEFAULT 'OPEN', resolved_at BIGINT, bt_win DOUBLE PRECISION, bt_trades INTEGER, "
     "oos_win DOUBLE PRECISION, session TEXT, telegram_sent BOOLEAN DEFAULT FALSE)",
+    "ALTER TABLE binary_signals ADD COLUMN IF NOT EXISTS shadow BOOLEAN NOT NULL DEFAULT FALSE",
     "DROP INDEX IF EXISTS binary_signals_pair_candle",
     "CREATE UNIQUE INDEX IF NOT EXISTS binary_signals_unique ON binary_signals (pair, candle_time, strategy, expiry_min)",
 ]
@@ -372,10 +373,10 @@ async def tg_send(text_value, kind):
 def insert_signal(row):
     result = db_exec(
         "INSERT INTO binary_signals (created_at, pair, strategy, direction, expiry_min, candle_time, entry_time, expire_time, "
-        "entry_price, bt_win, bt_trades, oos_win, session) VALUES (:created_at, :pair, :strategy, :direction, :expiry_min, "
-        ":candle_time, :entry_time, :expire_time, :entry_price, :bt_win, :bt_trades, :oos_win, :session) "
+        "entry_price, bt_win, bt_trades, oos_win, session, shadow) VALUES (:created_at, :pair, :strategy, :direction, :expiry_min, "
+        ":candle_time, :entry_time, :expire_time, :entry_price, :bt_win, :bt_trades, :oos_win, :session, :shadow) "
         "ON CONFLICT (pair, candle_time, strategy, expiry_min) DO NOTHING",
-        row,
+        {"shadow": False, **row},
     )
     return result.rowcount == 1
 
@@ -433,6 +434,11 @@ async def scan_pair(m, sg, pair, symbol, now):
         htf = [c for c in htf if c["time"] + 3600 <= close_time]
     except Exception:
         htf = []
+    done = await asyncio.to_thread(
+        db_rows, "SELECT 1 FROM binary_signals WHERE pair = :pair AND entry_time = :t AND shadow = FALSE LIMIT 1",
+        {"pair": pair, "t": close_time})
+    if done:
+        return []  # this candle close already produced its one real signal (e.g. a manual scan ran first)
     records = await live_records(pair)
     candidates = []
     for k in EXPIRIES:
@@ -471,15 +477,23 @@ async def scan_pair(m, sg, pair, symbol, now):
     best = binary_analytics.pick_best(candidates)
     if not best:
         return []
-    rec = best["rec"]
-    return [{
-        "created_at": int(now), "pair": pair, "strategy": best["strategy"], "direction": best["direction"],
-        "expiry_min": best["tf"], "candle_time": best["candle_time"], "entry_time": close_time,
-        "expire_time": close_time + best["tf"] * 60, "entry_price": last["close"],
-        # these two columns hold the strategy's LIVE record at signal time (no backtests)
-        "bt_win": rec["win"] if rec else None, "bt_trades": rec["trades"] if rec else 0, "oos_win": None,
-        "session": session_name(close_time),
-    }]
+
+    def build(c, shadow):
+        rec = c["rec"]
+        return {
+            "created_at": int(now), "pair": pair, "strategy": c["strategy"], "direction": c["direction"],
+            "expiry_min": c["tf"], "candle_time": c["candle_time"], "entry_time": close_time,
+            "expire_time": close_time + c["tf"] * 60, "entry_price": last["close"],
+            # these two columns hold the strategy's LIVE record at signal time (no backtests)
+            "bt_win": rec["win"] if rec else None, "bt_trades": rec["trades"] if rec else 0, "oos_win": None,
+            "session": session_name(close_time), "shadow": shadow,
+        }
+
+    # The best confirmation is the real signal. The others are saved as "shadow" signals: never sent, never counted in the
+    # real P&L, but their outcomes still build each strategy's live record, so new strategies are not starved of data.
+    rows = [build(best, False)]
+    rows += [build(c, True) for c in candidates if c is not best]
+    return rows
 
 
 async def scan_once():
@@ -505,7 +519,7 @@ async def scan_once():
                     continue
                 fresh = []
                 for row in rows or []:
-                    if await asyncio.to_thread(insert_signal, row):
+                    if await asyncio.to_thread(insert_signal, row) and not row.get("shadow"):
                         fresh.append(row)
                 if not fresh:
                     continue
@@ -848,7 +862,7 @@ async def binary_scan(request: Request):
 
 
 @router.get("/api/binary/signals")
-async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query("")):
+async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query(""), shadow: bool = Query(False)):
     if pair and pair not in PAIRS:
         raise HTTPException(status_code=400, detail="অজানা পেয়ার")
     if pair:
@@ -856,6 +870,8 @@ async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query
     else:
         names = {f"p{i}": p for i, p in enumerate(PAIRS)}
         where, params = "WHERE pair IN (" + ", ".join(f":{k}" for k in names) + ")", {**names, "limit": limit}
+    if not shadow:
+        where += " AND shadow = FALSE"  # shadow signals were never sent, so they are hidden unless asked for
     rows = await asyncio.to_thread(db_rows, f"SELECT * FROM binary_signals {where} ORDER BY id DESC LIMIT :limit", params)
     return {"signals": rows}
 
@@ -864,7 +880,7 @@ async def binary_signals(limit: int = Query(50, ge=1, le=200), pair: str = Query
 async def binary_stats():
     rows = await asyncio.to_thread(
         db_rows,
-        "SELECT pair, outcome, COUNT(*) AS n FROM binary_signals GROUP BY pair, outcome",
+        "SELECT pair, outcome, COUNT(*) AS n FROM binary_signals WHERE shadow = FALSE GROUP BY pair, outcome",
     )
     total = {"WIN": 0, "LOSS": 0, "DRAW": 0, "OPEN": 0, "VOID": 0}
     per_pair = {}
@@ -910,7 +926,7 @@ async def binary_analytics_api(pair: str = Query("")):
     rows = await asyncio.to_thread(
         db_rows,
         "SELECT entry_time, pair, strategy, direction, expiry_min, outcome, session FROM binary_signals "
-        f"{where} AND outcome IN ('WIN', 'LOSS', 'DRAW')",
+        f"{where} AND shadow = FALSE AND outcome IN ('WIN', 'LOSS', 'DRAW')",
         params,
     )
     return binary_analytics.compute(rows, PAYOUT)
