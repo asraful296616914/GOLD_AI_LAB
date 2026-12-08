@@ -209,7 +209,7 @@ async function loadStatus() {
   if ($("pairSel").options.length === 1) {
     PAIRS.forEach((p) => $("pairSel").insertAdjacentHTML("beforeend", `<option>${esc(p)}</option>`));
   }
-  $("about").innerHTML = `${esc(PAIRS.length)}টি মার্কেট (M5) · এক্সপায়ারি ${esc(s.expiries_min.join(" / "))} মিনিট · ট্রেড হয় <b>${esc(s.session_window_utc)} UTC</b> (লন্ডন + নিউ ইয়র্ক, এশিয়া সেশন বাদ) · কোনো ব্যাকটেস্ট নেই: সব কৌশলের সিগন্যাল যায়, সাথে কৌশলের নিজের লাইভ রেকর্ড দেখানো হয়।`;
+  $("about").innerHTML = `${esc(PAIRS.length)}টি মার্কেট (M5) · এক্সপায়ারি ${esc(s.expiries_min.join(" / "))} মিনিট · ট্রেড হয় <b>${esc(s.session_window_utc)} UTC</b> (লন্ডন + নিউ ইয়র্ক, এশিয়া সেশন বাদ) · ৫ / ১০ / ১৫ মিনিট প্রতিটা নিজের ক্যান্ডেলে আলাদা বিশ্লেষণ হয় (এক্সপায়ারি = ওই টাইমফ্রেম)। একাধিক কনফার্মেশন একসাথে এলে লাইভ রেকর্ডে সেরা কৌশলের একটাই সিগন্যাল যায়।`;
   $("sess").innerHTML = `<span class="badge ${s.session_open ? "ok" : "bad"}">${s.session_open ? "চালু" : "বন্ধ"}</span>`;
   $("sessSub").textContent = s.session_now;
 

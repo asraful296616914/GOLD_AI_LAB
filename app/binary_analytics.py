@@ -114,3 +114,26 @@ def compute(rows, payout=0.85, equity_points=300):
         "by_expiry": sorted(_bucket(decided, lambda r: r["expiry_min"], payout), key=lambda x: x["key"]),
         "by_pair": sorted(_bucket(decided, lambda r: r["pair"], payout), key=lambda x: -x["decided"]),
     }
+
+
+def rank_score(rec):
+    """Ranking score of a strategy's LIVE record {"trades", "win"(%)}: the lower bound of its 95% win-rate interval.
+
+    A higher win rate and more finished trades both raise it, so 100% from 2 trades does not beat 70% from 100.
+    A strategy without any finished trade scores -1 (lowest).
+    """
+    if not rec or not rec.get("trades"):
+        return -1.0
+    wins = round(rec["win"] * rec["trades"] / 100)
+    ci = wilson(wins, rec["trades"])
+    return ci[0] if ci else -1.0
+
+
+def pick_best(candidates):
+    """candidates: dicts with "rec" (live record or None). Returns the single best one, or None."""
+    if not candidates:
+        return None
+    def key(c):
+        rec = c.get("rec") or {}
+        return (rank_score(c.get("rec")), rec.get("trades", 0), rec.get("win", 0))
+    return max(candidates, key=key)

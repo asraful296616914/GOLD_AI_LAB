@@ -250,7 +250,7 @@ def format_signal(row):
     d = decimals(row["pair"])
     lines = [
         f"{'🟢' if up else '🔴'} <b>বাইনারি সিগন্যাল: {'CALL ⬆️' if up else 'PUT ⬇️'}</b>",
-        f"📌 পেয়ার: <b>{_esc(row['pair'])}</b> · M5",
+        f"📌 পেয়ার: <b>{_esc(row['pair'])}</b> · M{row['expiry_min']} বিশ্লেষণ",
         f"⏱ এন্ট্রি: <b>{bd_time(row['entry_time'])}</b> (বাংলাদেশ সময়) · এক্সপায়ারি: <b>{row['expiry_min']} মিনিট</b>",
         f"💰 ক্যান্ডেল ক্লোজ: <code>{row['entry_price']:.{d}f}</code>",
         f"🧠 কৌশল: <b>{_esc(row['strategy'])}</b>",
@@ -396,8 +396,30 @@ async def live_records(pair):
             for k, v in raw.items() if v["WIN"] + v["LOSS"]}
 
 
+async def recent_m5(m, symbol, now, bars=900):
+    """Newest closed-or-forming M5 candles, fetched in 450-candle chunks (newest chunk first, so M5 still works if an older chunk fails)."""
+    out, end = {}, now
+    for n in range((bars + 449) // 450):
+        start = end - 450 * BAR_SEC
+        try:
+            chunk = await backtest.fetch_range(m, symbol, BASE_TF, start, end)
+        except Exception:
+            if n == 0:
+                raise
+            break
+        for c in chunk:
+            out[c["time"]] = c
+        end = start
+    return [out[k] for k in sorted(out)]
+
+
 async def scan_pair(m, sg, pair, symbol, now):
-    candles = await backtest.fetch_range(m, symbol, BASE_TF, now - 450 * BAR_SEC, now)
+    """Each timeframe (M5 / M10 / M15) is analysed on its own candles, right when one of its candles closes.
+
+    A strategy only trades on the timeframe where it confirms, and the expiry equals that timeframe (one candle).
+    If several confirmations arrive together, only the single best one is sent (see binary_analytics.pick_best).
+    """
+    candles = await recent_m5(m, symbol, now)
     candles = [c for c in candles if c["time"] + BAR_SEC <= now]
     candles.sort(key=lambda c: c["time"])
     if len(candles) < 100:
@@ -411,39 +433,53 @@ async def scan_pair(m, sg, pair, symbol, now):
         htf = [c for c in htf if c["time"] + 3600 <= close_time]
     except Exception:
         htf = []
-    window = candles[-WINDOW:]
-    atr = m.calculate_atr(window)
-    if not atr:
-        return []
-    found = gather(m, sg, window, htf[-160:] if htf else None, atr)
-    if not found:
-        return []
-    # a strategy waits 3 candles after its previous signal
-    recent = await asyncio.to_thread(
-        db_rows,
-        "SELECT DISTINCT strategy FROM binary_signals WHERE pair = :pair AND candle_time > :since AND candle_time < :current",
-        {"pair": pair, "since": last["time"] - max(EXPIRIES) * BAR_SEC, "current": last["time"]},
-    )
-    blocked = {r["strategy"] for r in recent}
     records = await live_records(pair)
-    picks = []
-    for strategy, direction in found.items():
-        if strategy in blocked:
+    candidates = []
+    for k in EXPIRIES:
+        tf = k * 5
+        size = tf * 60
+        if close_time % size:
+            continue  # this timeframe's candle has not closed yet
+        series = aggregate(candles, tf)
+        need = tf // 5
+        if len(series) < 60 or series[-1]["time"] + size != close_time or \
+                sum(1 for c in candles[-need:] if c["time"] >= series[-1]["time"]) != need:
+            continue  # not enough history, or the newest candle has a missing M5 piece
+        window = series[-WINDOW:]
+        atr = m.calculate_atr(window)
+        if not atr:
             continue
-        for k in EXPIRIES:
-            rec = records.get((strategy, k * 5))
+        found = gather(m, sg, window, htf[-160:] if htf else None, atr)
+        if not found:
+            continue
+        # a strategy waits ~15 minutes after its previous signal on the same timeframe
+        recent = await asyncio.to_thread(
+            db_rows,
+            "SELECT DISTINCT strategy FROM binary_signals WHERE pair = :pair AND expiry_min = :e "
+            "AND entry_time > :since AND entry_time < :now_close",
+            {"pair": pair, "e": tf, "since": close_time - 900, "now_close": close_time},
+        )
+        blocked = {r["strategy"] for r in recent}
+        for strategy, direction in found.items():
+            if strategy in blocked:
+                continue
+            rec = records.get((strategy, tf))
             if MIN_LIVE_WIN and rec and rec["trades"] >= MIN_LIVE_TRADES and rec["win"] < MIN_LIVE_WIN:
                 continue  # optional filter on the strategy's own live results
-            picks.append((rec["win"] if rec else -1.0, rec["trades"] if rec else 0, strategy, direction, k, rec))
-    picks.sort(key=lambda p: (p[0], p[1]), reverse=True)
+            candidates.append({"strategy": strategy, "direction": direction, "tf": tf, "rec": rec,
+                               "candle_time": series[-1]["time"]})
+    best = binary_analytics.pick_best(candidates)
+    if not best:
+        return []
+    rec = best["rec"]
     return [{
-        "created_at": int(now), "pair": pair, "strategy": strategy, "direction": direction,
-        "expiry_min": k * 5, "candle_time": last["time"], "entry_time": close_time,
-        "expire_time": close_time + k * BAR_SEC, "entry_price": last["close"],
-        # these two columns now hold the strategy's LIVE record at signal time (no backtests any more)
+        "created_at": int(now), "pair": pair, "strategy": best["strategy"], "direction": best["direction"],
+        "expiry_min": best["tf"], "candle_time": best["candle_time"], "entry_time": close_time,
+        "expire_time": close_time + best["tf"] * 60, "entry_price": last["close"],
+        # these two columns hold the strategy's LIVE record at signal time (no backtests)
         "bt_win": rec["win"] if rec else None, "bt_trades": rec["trades"] if rec else 0, "oos_win": None,
         "session": session_name(close_time),
-    } for _w, _t, strategy, direction, k, rec in picks]
+    }]
 
 
 async def scan_once():
