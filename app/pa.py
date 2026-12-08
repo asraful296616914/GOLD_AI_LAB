@@ -115,7 +115,9 @@ def analyze(c, htf, htf_seconds=14400, swing=5, recent=10, min_score=3, sl_buf=0
 @router.get("/api/pa/signals")
 async def pa_signals(market: str = Query("gold", pattern="^(gold|btc)$"),
                      resolution: str = Query("15", pattern="^(1|5|15|30|60)$"),
-                     symbol: str = Query("")):
+                     symbol: str = Query(""),
+                     live_time: int = Query(0), o: float = Query(0), h: float = Query(0),
+                     l: float = Query(0), c: float = Query(0)):
     from app import main as m
     from app import btc
 
@@ -124,17 +126,29 @@ async def pa_signals(market: str = Query("gold", pattern="^(gold|btc)$"),
     elif "XAU" not in symbol.upper():
         raise HTTPException(status_code=400, detail="Gold symbol required")
     key, now = (symbol, resolution), int(time.time())
-    if key in CACHE and now - CACHE[key][0] < 30:
-        return CACHE[key][1]
+    step = int(resolution) * 60
 
     def closed(candles, seconds):
         return [x for x in candles if x["time"] + seconds <= now]
 
-    step = int(resolution) * 60
-    candles = closed(await m.fetch_analysis_history(symbol, resolution, 1000), step)
-    htf = closed(await m.fetch_analysis_history(symbol, "240", 600), 14400)
+    # History is cached; the forming candle comes from the chart, so a check every second costs no feed calls.
+    cached = CACHE.get(key)
+    stale = not cached or now - cached[0] >= 30
+    if cached and live_time - step > cached[1][-1]["time"] and now - cached[0] >= 5:
+        stale = True
+    if stale:
+        candles = closed(await m.fetch_analysis_history(symbol, resolution, 1000), step)
+        htf = closed(await m.fetch_analysis_history(symbol, "240", 600), 14400)
+        if len(CACHE) > 50:
+            CACHE.clear()
+        cached = CACHE[key] = (now, candles, htf)
+    _, candles, htf = cached
+
+    live = (live_time > candles[-1]["time"] and live_time <= now < live_time + step
+            and 0 < l <= min(o, c) and max(o, c) <= h)
+    if live:
+        candles = candles + [{"time": live_time, "open": o, "high": h, "low": l, "close": c}]
     data = analyze(candles, htf)
-    if len(CACHE) > 50:
-        CACHE.clear()
-    CACHE[key] = (now, data)
+    for s in data["signals"]:
+        s["live"] = live and s["time"] == live_time
     return data
