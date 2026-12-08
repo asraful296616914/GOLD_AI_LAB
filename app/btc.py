@@ -578,6 +578,32 @@ async def btc_candles(tf: str = Query("15"), bars: int = Query(300, ge=60, le=MA
     return {"tf": tf, "candles": candles, "count": len(candles), "max_bars": MAX_BARS}
 
 
+SMC_CACHE = {"time": 0.0, "data": None}
+
+
+@router.get("/api/btc/smc/zones")
+async def btc_smc_zones():
+    """Same H1 (with H4 trend) SMC analysis as the gold chart."""
+    now = time.time()
+    if SMC_CACHE["data"] and now - SMC_CACHE["time"] < 120:
+        return SMC_CACHE["data"]
+    from app import smc
+
+    m = _m()
+    h1, h4 = await asyncio.gather(
+        m.fetch_analysis_history(SYMBOL, "60"),
+        m.fetch_analysis_history(SYMBOL, "240"),
+        return_exceptions=True,
+    )
+    if isinstance(h1, Exception):
+        raise HTTPException(status_code=502, detail="H1 ক্যান্ডেল পাওয়া যায়নি")
+    out = smc.analyze(h1, m.calculate_atr(h1), None if isinstance(h4, Exception) else h4)
+    data = {k: out[k] for k in ("zones", "events", "sweeps", "context")}
+    data["generated_at"] = int(now)
+    SMC_CACHE.update(time=now, data=data)
+    return data
+
+
 @router.get("/api/btc/signals")
 async def btc_signals(limit: int = Query(60, ge=1, le=200)):
     rows = await asyncio.to_thread(db_rows, "SELECT * FROM btc_signals ORDER BY id DESC LIMIT :n", {"n": limit})

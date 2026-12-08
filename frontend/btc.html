@@ -72,6 +72,7 @@ th{color:var(--muted);font-weight:600}
   </div>
   <div class="row" style="justify-content:space-between;margin-bottom:12px">
     <span class="muted">TIMEFRAME</span>
+    <button id="smcToggle" class="alt" type="button">SMC zones: ON</button>
     <div class="timeframe-buttons" id="tfButtons">
       <button class="timeframe-btn" data-tf="5">M5</button>
       <button class="timeframe-btn active" data-tf="15">M15</button>
@@ -154,6 +155,48 @@ function initChart() {
 const OUT = { WIN: ["#35d69a", "TP ✔"], LOSS: ["#ff6b75", "SL ✖"], EXPIRED: ["#64748b", "শেষ"], OPEN: ["#e6b95f", "চলমান"] };
 const tfLabel = { "5": "M5", "15": "M15", "60": "H1" };
 
+let signalMarks = [], smcMarks = [], smcLines = [], smcData = null, smcOn = true;
+const SMC_LOOK = {
+  OB: { bull: "#22c55e", bear: "#ef4444", style: 0, width: 2 },
+  FVG: { bull: "#38bdf8", bear: "#f97316", style: 2, width: 1 },
+  SD: { bull: "#a3e635", bear: "#e879f9", style: 3, width: 1 },
+};
+function applyMarkers() { series.setMarkers(signalMarks.concat(smcMarks).sort((a, b) => a.time - b.time)); }
+function clearSmc() {
+  smcLines.forEach((l) => { try { chart.removeSeries(l); } catch (e) {} });
+  smcLines = []; smcMarks = [];
+}
+function drawSmc() {
+  if (!series) return;
+  clearSmc();
+  if (smcOn && smcData && bars.length && barsKey === curTf) {
+    const step = Number(curTf) * 60, first = bars[0].time, last = bars[bars.length - 1].time;
+    const barAt = (t) => { const a = Math.floor(t / step) * step; const b = bars.find((c) => c.time >= a); return b ? b.time : last; };
+    (smcData.zones || []).forEach((z) => {
+      const look = SMC_LOOK[z.kind] || SMC_LOOK.OB, start = barAt(Math.max(z.time, first));
+      [z.top, z.bottom].forEach((price, i) => {
+        const line = chart.addLineSeries({ color: look[z.direction], lineWidth: look.width, lineStyle: look.style,
+          priceLineVisible: false, lastValueVisible: i === 0, title: i === 0 ? z.kind + (z.direction === "bull" ? " ▲" : " ▼") : "",
+          crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
+        const points = [{ time: start + OFF, value: price }];
+        if (last > start) points.push({ time: last + OFF, value: price });
+        line.setData(points);
+        smcLines.push(line);
+      });
+    });
+    const mark = (e, color, shape, text) => {
+      if (e.time < first) return;
+      smcMarks.push({ time: barAt(e.time) + OFF, position: e.direction === 1 ? "belowBar" : "aboveBar", color, shape, text });
+    };
+    (smcData.events || []).forEach((e) => mark(e, e.direction === 1 ? "#38bdf8" : "#f97316", "square", e.kind + (e.direction === 1 ? " ▲" : " ▼")));
+    (smcData.sweeps || []).forEach((e) => mark(e, "#facc15", "circle", "SWEEP"));
+  }
+  applyMarkers();
+}
+async function loadSmc() {
+  try { smcData = await api("/api/btc/smc/zones"); drawSmc(); } catch (e) { console.warn("SMC overlay unavailable:", e); }
+}
+
 function drawSignals(list) {
   const step = Number(curTf) * 60, first = bars.length ? bars[0].time : 0, marks = [];
   priceLines.forEach((l) => { try { series.removePriceLine(l); } catch (e) {} });
@@ -172,8 +215,8 @@ function drawSignals(list) {
       });
     }
   });
-  marks.sort((a, b) => a.time - b.time);
-  series.setMarkers(marks);
+  signalMarks = marks;
+  drawSmc();
 }
 
 const FIRST_BARS = 300, MAX_REQ = 5000;
@@ -187,6 +230,7 @@ async function loadChart(reset) {
   initChart();
   if (!series) { $("chart-message").textContent = "চার্ট লাইব্রেরি লোড হয়নি (ইন্টারনেট চেক করুন)"; return; }
   const my = ++chartReq, tf = curTf;
+  if (reset) { clearSmc(); signalMarks = []; series.setMarkers([]); }
   try {
     const incremental = !reset && bars.length > 0 && barsKey === tf;
     const url = incremental
@@ -209,7 +253,7 @@ async function loadChart(reset) {
     $("chart-message").style.display = "none";
     info();
   } catch (e) {
-    if (reset !== false) { bars = []; barsKey = null; series.setData([]); series.setMarkers([]); }
+    if (reset !== false) { bars = []; barsKey = null; series.setData([]); clearSmc(); signalMarks = []; series.setMarkers([]); }
     $("chart-message").style.display = "grid"; $("chart-message").textContent = e.message;
   }
 }
@@ -316,6 +360,11 @@ document.querySelectorAll(".timeframe-btn").forEach((b) => {
     b.classList.add("active"); curTf = b.dataset.tf; loadChart(true);
   };
 });
+$("smcToggle").onclick = () => {
+  smcOn = !smcOn;
+  $("smcToggle").textContent = "SMC zones: " + (smcOn ? "ON" : "OFF");
+  drawSmc();
+};
 $("runBt").onclick = async () => {
   try { $("msg").textContent = ""; await post("/api/btc/backtest/run"); $("msg").textContent = "ব্যাকটেস্ট শুরু হয়েছে (কয়েক মিনিট লাগতে পারে)"; refresh(); }
   catch (e) { $("msg").textContent = e.message; }
@@ -337,6 +386,8 @@ async function refresh() {
 (async () => {
   await refresh(); loadBt().catch(() => {});
   await loadChart(true);
+  loadSmc();
+  setInterval(loadSmc, 60000);
   setInterval(pollLive, 1000);
   setInterval(refresh, 15000);
   setInterval(() => loadChart(false), 30000);
