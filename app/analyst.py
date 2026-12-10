@@ -104,7 +104,7 @@ async def gemini_post(body, role="brief"):
     from app import signals as sg
     from app import gkeys
 
-    data, model, error = await gkeys.generate(body, sg.gemini_candidates(), sg.GEMINI_URL, timeout=70)
+    data, model, error = await gkeys.generate(body, sg.gemini_candidates(), sg.GEMINI_URL, timeout=70, role="news" if role == "news" else "main")
     if not data:
         return None, error
     try:
@@ -276,10 +276,10 @@ async def get_brief(force=False, now=None):
         "tools": [{"google_search": {}}],
         "generationConfig": {"temperature": 0.2},
     }
-    result, error = await gemini_post(body)
+    result, error = await gemini_post(body, role="news")
     if not result and error and "400" in error:
         body.pop("tools")
-        result, error = await gemini_post(body)
+        result, error = await gemini_post(body, role="news")
         if result:
             result["grounded"] = False
     if not result:
