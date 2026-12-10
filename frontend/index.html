@@ -254,11 +254,7 @@
                 </div>
             </div>
             <div class="panel">
-                <div class="empty-state">
-                    <div class="empty-icon">▤</div>
-                    <h3>No News Available</h3>
-                    <p>News articles will appear here after a news source is connected.</p>
-                </div>
+                <div id="news-body"><p class="research-loading">Loading...</p></div>
             </div>
         </section>
 
@@ -271,11 +267,12 @@
                 </div>
             </div>
             <div class="panel">
-                <div class="empty-state">
-                    <div class="empty-icon">◷</div>
-                    <h3>No Economic Events</h3>
-                    <p>Economic calendar data will appear here after a source is connected.</p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+                    <select id="events-imp"><option value="HIGH">শুধু উচ্চ গুরুত্ব</option><option value="MEDIUM" selected>উচ্চ + মাঝারি</option><option value="ALL">সব</option></select>
+                    <select id="events-cur"><option value="ALL">সব মুদ্রা</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="JPY">JPY</option><option value="CNY">CNY</option><option value="CHF">CHF</option></select>
                 </div>
+                <p id="events-status" style="color:var(--muted);font-size:12px">Loading...</p>
+                <div class="table-wrapper"><table class="data-table"><thead><tr><th>সময়</th><th>মুদ্রা</th><th>গুরুত্ব</th><th>ইভেন্ট</th><th>পূর্বাভাস</th><th>আগের মান</th><th>আসল</th></tr></thead><tbody id="events-rows"></tbody></table></div>
             </div>
         </section>
 
@@ -348,6 +345,7 @@
 </div>
 
 <script src="/static/pa.js"></script>
+<script src="/static/news.js"></script>
 <script src="/static/script.js"></script>
 </body>
 </html>
