@@ -23,7 +23,8 @@ STATE = {"current": 1}
 NEWS_SLOT = len(ENV_NAMES) + 1
 NEWS = {"key": "", "loaded": False}
 NEWS_DDL = "CREATE TABLE IF NOT EXISTS ai_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-NEWS_KEY_RE = re.compile(r"^AIza[0-9A-Za-z_-]{30,60}$")
+# Old keys start with AIza, new AI Studio keys with AQ. ; Google itself checks the key below.
+NEWS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~+=-]{19,299}$")
 MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
 USAGE = {
     slot: {"calls": 0, "last_status": None, "last_at": None, "cooldown_until": 0.0}
@@ -215,9 +216,9 @@ async def news_key_status():
 async def news_key_save(request: Request):
     payload = await _payload(request)
     _check_admin(payload)
-    key = str(payload.get("key", "")).strip()
+    key = str(payload.get("key", "")).strip().strip("\"'")
     if not NEWS_KEY_RE.match(key):
-        raise HTTPException(status_code=400, detail="কী-র ফরম্যাট ঠিক নয় (AIza দিয়ে শুরু হয়)")
+        raise HTTPException(status_code=400, detail="কী-র ফরম্যাট ঠিক নয়: ফাঁকা জায়গা ছাড়া শুধু কী-টা পেস্ট করুন (AIza… বা AQ.… দিয়ে শুরু)")
     try:  # lists one model: checks the key without using any generation quota
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.get(MODELS_URL, headers={"x-goog-api-key": key})

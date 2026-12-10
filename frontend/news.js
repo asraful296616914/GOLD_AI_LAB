@@ -126,7 +126,7 @@
         const box = el("details", null, "border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:12px");
         box.id = "news-key-box";
         const status = el("p", "লোড হচ্ছে...", "color:var(--muted);font-size:12px;margin:8px 0");
-        const key = el("input"); key.type = "password"; key.autocomplete = "off"; key.placeholder = "নতুন Gemini API Key (AIza...)"; key.style.cssText = inputStyle;
+        const key = el("input"); key.type = "password"; key.autocomplete = "off"; key.placeholder = "নতুন Gemini API Key (AIza… বা AQ.…)"; key.style.cssText = inputStyle;
         const admin = el("input"); admin.type = "password"; admin.autocomplete = "off"; admin.placeholder = "অ্যাডমিন কী (ADMIN_KEY)"; admin.style.cssText = inputStyle;
         const msg = el("p", "", "font-size:12px;margin:8px 0;min-height:1em");
         const save = el("button", "সেভ করুন"), clear = el("button", "কী সরান", "margin-left:8px");
