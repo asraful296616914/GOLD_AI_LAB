@@ -111,11 +111,56 @@
             renderEvents();
         } catch (e) { if (status) status.textContent = "ক্যালেন্ডার লোড করা যায়নি (" + e.message + ")"; }
     }
+    // Separate Gemini key used only for the news analysis above
+    const inputStyle = "background:#0f1626;color:#e6ebf5;border:1px solid #1c2740;border-radius:8px;padding:10px;width:100%;box-sizing:border-box;margin-top:6px";
+    async function post(url, body) {
+        try {
+            const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+            let data = {}; try { data = await r.json(); } catch (e) {}
+            return { ok: r.ok, data };
+        } catch (e) { return { ok: false, data: { detail: "সার্ভারের সাথে সংযোগ হয়নি" } }; }
+    }
+    function buildKeyBox() {
+        const host = document.getElementById("news-body");
+        if (!host || document.getElementById("news-key-box")) return;
+        const box = el("details", null, "border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:12px");
+        box.id = "news-key-box";
+        const status = el("p", "লোড হচ্ছে...", "color:var(--muted);font-size:12px;margin:8px 0");
+        const key = el("input"); key.type = "password"; key.autocomplete = "off"; key.placeholder = "নতুন Gemini API Key (AIza...)"; key.style.cssText = inputStyle;
+        const admin = el("input"); admin.type = "password"; admin.autocomplete = "off"; admin.placeholder = "অ্যাডমিন কী (ADMIN_KEY)"; admin.style.cssText = inputStyle;
+        const msg = el("p", "", "font-size:12px;margin:8px 0;min-height:1em");
+        const save = el("button", "সেভ করুন"), clear = el("button", "কী সরান", "margin-left:8px");
+        save.className = clear.className = "research-refresh-btn";
+        box.append(el("summary", "নিউজের জন্য আলাদা Gemini API Key", "cursor:pointer;font-weight:600"),
+            muted("এই কী শুধু এই নিউজ বিশ্লেষণে ব্যবহার হবে, আর নিউজ বিশ্লেষণ অন্য কোনো কী ব্যবহার করবে না। সিগন্যাল, রিভিউ ও অন্য সব কাজ আগের কী-তেই চলবে। কী সার্ভারে সংরক্ষিত থাকে এবং এখানে আর দেখানো হয় না।"),
+            status, key, admin, msg, save, clear);
+        host.parentNode.insertBefore(box, host.nextSibling);
+        async function refresh() {
+            try {
+                const d = await getJSON("/api/ai/news-key");
+                status.textContent = d.configured
+                    ? "আলাদা কী চালু (" + d.hint + ") · " + d.calls + " বার ব্যবহার" + (d.last_status ? " · শেষ স্ট্যাটাস " + d.last_status : "") + (d.paused_for_seconds ? " · লিমিটের কারণে " + Math.ceil(d.paused_for_seconds / 60) + " মিনিট বিরতি" : "")
+                    : "আলাদা কী নেই, নিউজ বিশ্লেষণ এখন মূল কী-গুলো ব্যবহার করছে";
+                admin.style.display = d.admin_missing ? "none" : "block";
+                if (d.admin_missing) msg.textContent = "সেভ করতে আগে Railway Variables-এ ADMIN_KEY দিন।";
+            } catch (e) { status.textContent = "স্ট্যাটাস লোড করা যায়নি"; }
+        }
+        async function act(url, body, done) {
+            msg.style.color = "var(--muted)"; msg.textContent = "অপেক্ষা করুন...";
+            const { ok, data } = await post(url, body);
+            msg.style.color = ok ? "#22c55e" : "#ef4444";
+            msg.textContent = ok ? done : (data.detail || "ব্যর্থ হয়েছে");
+            if (ok) { key.value = ""; admin.value = ""; refresh(); loadNews(); }
+        }
+        save.onclick = () => act("/api/ai/news-key/save", { key: key.value.trim(), admin_key: admin.value }, "সেভ হয়েছে। পরের নিউজ বিশ্লেষণ এই কী দিয়ে হবে।");
+        clear.onclick = () => act("/api/ai/news-key/clear", { admin_key: admin.value }, "আলাদা কী সরানো হয়েছে।");
+        refresh(); setInterval(refresh, 60000);
+    }
     function init() {
         const imp = document.getElementById("events-imp"), cur = document.getElementById("events-cur");
         if (imp) imp.onchange = () => { filter.impact = imp.value; renderEvents(); };
         if (cur) cur.onchange = () => { filter.currency = cur.value; renderEvents(); };
-        loadNews(); loadEvents();
+        buildKeyBox(); loadNews(); loadEvents();
         setInterval(loadNews, 60000); setInterval(loadEvents, 300000); setInterval(renderEvents, 60000);
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
