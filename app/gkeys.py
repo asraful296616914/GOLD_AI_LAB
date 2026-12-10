@@ -54,6 +54,18 @@ def record(slot, status_code):
     USAGE[slot]["last_at"] = int(time.time())
 
 
+def _why(response):
+    """Google's own reason for a 429 (which quota, per minute or per day, limit 0), shortened."""
+    try:
+        err = response.json().get("error", {})
+        text = " ".join(str(err.get("message", "")).split())
+        quota = [str(v.get("quotaMetric") or v.get("quotaId") or "") for d in err.get("details", []) if isinstance(d, dict)
+                 for v in d.get("violations", []) if isinstance(v, dict)]
+        return " [" + (text[:110] + (" | " + quota[0].split("/")[-1][:70] if quota and quota[0] else "")) + "]"
+    except Exception:
+        return ""
+
+
 def _bad_key(response):
     if response.status_code in (401, 403):
         return True
@@ -89,7 +101,7 @@ async def generate(body, models, url_template, timeout=60):
                         continue
                     if response.status_code == 429:
                         limited = True
-                        last_error = f"{model}: লিমিট শেষ (429)"
+                        last_error = f"{model}: লিমিট শেষ (429)" + _why(response)
                         notes.append(last_error)
                         continue
                     if _bad_key(response):
