@@ -74,6 +74,7 @@ async def generate(body, models, url_template, timeout=60):
         return None, None, "সব Gemini কী-র লিমিট শেষ, কিছুক্ষণ পরে আবার চেষ্টা হবে (429)"
 
     last_error = "কোনো Gemini মডেল পাওয়া যায়নি"
+    notes = []
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             for slot, key in pool:
@@ -84,10 +85,12 @@ async def generate(body, models, url_template, timeout=60):
                     record(slot, response.status_code)
                     if response.status_code == 404:
                         last_error = f"{model}: মডেল নেই (404)"
+                        notes.append(last_error)
                         continue
                     if response.status_code == 429:
                         limited = True
                         last_error = f"{model}: লিমিট শেষ (429)"
+                        notes.append(last_error)
                         continue
                     if _bad_key(response):
                         _cooldown(slot, BAD_KEY_COOLDOWN)
@@ -104,7 +107,7 @@ async def generate(body, models, url_template, timeout=60):
                 if limited:
                     _cooldown(slot, COOLDOWN)
                     logger.warning("Gemini key %s limit reached, switching to next key", slot)
-        return None, None, last_error
+        return None, None, "; ".join(dict.fromkeys(notes)) or last_error
     except Exception as error:
         logger.exception("Gemini call failed")
         return None, None, f"Gemini কল ব্যর্থ: {type(error).__name__}"
