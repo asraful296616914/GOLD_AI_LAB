@@ -30,8 +30,8 @@ router.include_router(gkeys.router)
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip()
 GEMINI_FALLBACKS = [
-    "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.6-flash",
-    "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite",
+    "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite", "gemini-3.5-flash",
 ]
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 AI_AUTO = os.getenv("AI_AUTO", "1") == "1"
