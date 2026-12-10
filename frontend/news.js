@@ -29,7 +29,7 @@
         }
         const head = el("div", null, "display:flex;gap:8px;align-items:center;flex-wrap:wrap");
         const s = SENT[b.sentiment] || SENT.NEUTRAL;
-        head.append(el("b", "বাজারের সার্বিক অবস্থা"), badge(s[0], s[1]), muted("হালনাগাদ: " + when(b.generated_at) + (b.grounded ? " · ইন্টারনেট সার্চসহ" : " · ইন্টারনেট সার্চ ছাড়া")));
+        head.append(el("b", "বাজারের সার্বিক অবস্থা"), badge(s[0], s[1]), muted("হালনাগাদ: " + when(b.generated_at) + (b.grounded ? " · ইন্টারনেট সার্চসহ" : b.source === "calendar" ? " · Forex Factory ক্যালেন্ডার ভিত্তিক (ইন্টারনেট সার্চ ছাড়া)" : " · ইন্টারনেট সার্চ ছাড়া")));
         out.push(head, el("p", b.summary, "margin:6px 0;line-height:1.6"));
 
         const now = Math.floor(Date.now() / 1000);
