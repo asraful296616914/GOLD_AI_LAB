@@ -243,6 +243,41 @@ async def news_history(limit=20):
     return {"briefs": slim, "events": past}
 
 
+async def _calendar_body(now, date):
+    """Request body for a brief built from the Forex Factory calendar instead of Google Search."""
+    from app import ffcal
+
+    cal = await ffcal.calendar_events()
+    if cal.get("source") != "forexfactory":
+        return None
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    keep = [e for e in cal["events"] if e["impact"] in ("HIGH", "MEDIUM")]
+    upcoming = [{"time_utc": iso(e["time"]), "currency": e["currency"], "name": e["title"], "impact": e["impact"],
+                 "consensus": e["forecast"], "previous": e["previous"]}
+                for e in keep if now - 1800 <= e["time"] <= now + 72 * 3600][:14]
+    released = [{"time_utc": iso(e["time"]), "currency": e["currency"], "name": e["title"], "actual": e["actual"],
+                 "consensus": e["forecast"], "previous": e["previous"]}
+                for e in keep if now - 36 * 3600 <= e["time"] < now and e["actual"]][:8]
+    if not upcoming and not released:
+        return None
+    prompt = (
+        f"Now is {date}. You are a gold (XAU/USD) market analyst. Below is the verified economic calendar. "
+        "Use ONLY these events: never add, rename or change any event, time or number, and do not use outside knowledge of "
+        "results. For each upcoming event write forecast_bn: 1-2 short Bengali sentences on how gold would likely react if the "
+        "result comes above or below consensus (a scenario, not a certainty). For each released event write reaction_bn: "
+        "1-2 short Bengali sentences on what the actual versus consensus means for gold. "
+        f"UPCOMING: {json.dumps(upcoming)} RELEASED: {json.dumps(released)} "
+        'Return ONLY a JSON object: {"sentiment": "BULLISH|BEARISH|NEUTRAL", "summary_bn": "3-4 short Bengali sentences", '
+        '"events": [{"time_utc": "same as given", "name": "same as given", "impact": "same as given", "consensus": "same as given", '
+        '"previous": "same as given", "forecast_bn": "..."}], '
+        '"recent_events": [{"time_utc": "same as given", "name": "same as given", "actual": "same as given", '
+        '"consensus": "same as given", "reaction_bn": "..."}], "headlines": [], '
+        '"outlook": {"bias": "BULLISH|BEARISH|NEUTRAL|RANGE", "next_hours_bn": "2-3 short Bengali sentences", '
+        '"scenarios": [{"if_bn": "...", "then_bn": "..."}]}}. Educational context, not financial advice.'
+    )
+    return {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.2}}
+
+
 async def get_brief(force=False, now=None):
     now = now or int(time.time())
     if not STATE["restored"] and not STATE["brief"]:
@@ -282,6 +317,16 @@ async def get_brief(force=False, now=None):
         result, error = await gemini_post(body, role="news")
         if result:
             result["grounded"] = False
+    from_calendar = False
+    if not result and error and "429" in error:
+        # Google Search grounding has its own, smaller quota: retry from the calendar without search
+        fallback = await _calendar_body(now, date)
+        if fallback:
+            result, error2 = await gemini_post(fallback, role="news")
+            if result:
+                from_calendar, result["grounded"] = True, True
+            else:
+                error = f"{error} | ক্যালেন্ডার-ভিত্তিক চেষ্টাও ব্যর্থ: {error2}"
     if not result:
         STATE["brief_error"] = error
         return STATE["brief"]
@@ -290,6 +335,8 @@ async def get_brief(force=False, now=None):
         STATE["brief_error"] = "ব্রিফ পড়া যায়নি"
         return STATE["brief"]
     STATE["brief"] = normalize_brief(parsed, now, result["grounded"], result["model"])
+    if from_calendar:
+        STATE["brief"]["source"], STATE["brief"]["grounded"] = "calendar", False
     STATE["brief_at"] = now
     STATE["brief_error"] = None
     await save_brief(STATE["brief"])
