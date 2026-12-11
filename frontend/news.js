@@ -156,11 +156,64 @@
         clear.onclick = () => act("/api/ai/news-key/clear", { admin_key: admin.value }, "আলাদা কী সরানো হয়েছে।");
         refresh(); setInterval(refresh, 60000);
     }
+    // Saved history: past Gemini briefs and past calendar events with their results
+    function buildArchive() {
+        const host = document.getElementById("news-body");
+        if (!host || document.getElementById("news-archive")) return;
+        const box = el("details", null, "border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:12px");
+        box.id = "news-archive";
+        const days = el("select"); days.style.cssText = "margin:8px 8px 0 0";
+        [["7", "শেষ ৭ দিন"], ["30", "শেষ ৩০ দিন"], ["90", "শেষ ৯০ দিন"]].forEach(([v, t]) => { const o = el("option", t); o.value = v; days.append(o); });
+        days.value = "30";
+        const hint = muted("ডেটাবেসে সংরক্ষিত পুরোনো ব্রিফ আর ইভেন্টের আসল ফলাফল।");
+        const out = el("div");
+        box.append(el("summary", "আগের নিউজ ও ফলাফল (সংরক্ষিত)", "cursor:pointer;font-weight:600"), hint, days, out);
+        host.parentNode.appendChild(box);
+        async function load() {
+            out.replaceChildren(muted("লোড হচ্ছে..."));
+            try {
+                const d = await getJSON("/api/ai/news/archive?days=" + days.value);
+                if (d.error) { out.replaceChildren(muted(d.error)); return; }
+                const kids = [];
+                const src = { calendar: "ক্যালেন্ডার ভিত্তিক", search: "ইন্টারনেট সার্চসহ", plain: "সার্চ ছাড়া" };
+                kids.push(el("h4", "আগের ব্রিফ (" + d.briefs.length + ")", "margin:12px 0 4px"));
+                if (!d.briefs.length) kids.push(muted("এই সময়ে কোনো ব্রিফ সংরক্ষিত নেই।"));
+                d.briefs.forEach((b) => {
+                    const item = el("details", null, "border-top:1px solid var(--border);padding:6px 0");
+                    const sm = el("summary", null, "cursor:pointer");
+                    const sn = SENT[b.sentiment] || SENT.NEUTRAL;
+                    sm.append(el("span", when(b.generated_at)), badge(sn[0], sn[1]), el("span", " · " + (src[b.source] || ""), "color:var(--muted);font-size:12px"));
+                    item.append(sm, el("p", b.summary || "", "margin:6px 0;line-height:1.5"));
+                    (b.events || []).forEach((e) => item.append(el("p", "• " + e.name + " (" + when(e.time) + ")" + (e.forecast ? ": " + e.forecast : ""), "margin:3px 0;font-size:13px")));
+                    if (b.outlook && b.outlook.text) item.append(el("p", "গোল্ডের ঝোঁক: " + (BIAS[b.outlook.bias] || b.outlook.bias) + ". " + b.outlook.text, "margin:6px 0;font-size:13px"));
+                    kids.push(item);
+                });
+                kids.push(el("h4", "আগের ইভেন্ট ও আসল ফলাফল (" + d.events.length + ")", "margin:14px 0 4px"));
+                const rows = d.events.filter((e) => e.impact === "HIGH" || e.impact === "MEDIUM");
+                if (!rows.length) kids.push(muted("এই সময়ে কোনো ইভেন্ট সংরক্ষিত নেই। ক্যালেন্ডার আনার পর থেকে জমা হতে থাকবে।"));
+                else {
+                    const table = el("table"); table.className = "data-table";
+                    const head = el("tr"); ["সময়", "মুদ্রা", "গুরুত্ব", "ইভেন্ট", "পূর্বাভাস", "আসল"].forEach((h) => head.append(el("th", h)));
+                    const body = el("tbody");
+                    rows.forEach((e) => {
+                        const tr = el("tr"), im = IMP[e.impact] || IMP.LOW, imp = el("td"); imp.append(badge(im[0], im[1]));
+                        tr.append(el("td", when(e.time)), el("td", e.currency), imp, el("td", e.title, "white-space:normal;min-width:140px"), el("td", e.forecast || "-"), el("td", e.actual || "-"));
+                        body.append(tr);
+                    });
+                    const thead = el("thead"); thead.append(head); table.append(thead, body);
+                    const wrap = el("div"); wrap.className = "table-wrapper"; wrap.append(table); kids.push(wrap);
+                }
+                out.replaceChildren(...kids);
+            } catch (e) { out.replaceChildren(muted("লোড করা যায়নি (" + e.message + ")")); }
+        }
+        days.onchange = load;
+        box.addEventListener("toggle", () => { if (box.open) load(); });
+    }
     function init() {
         const imp = document.getElementById("events-imp"), cur = document.getElementById("events-cur");
         if (imp) imp.onchange = () => { filter.impact = imp.value; renderEvents(); };
         if (cur) cur.onchange = () => { filter.currency = cur.value; renderEvents(); };
-        buildKeyBox(); loadNews(); loadEvents();
+        buildKeyBox(); buildArchive(); loadNews(); loadEvents();
         setInterval(loadNews, 60000); setInterval(loadEvents, 300000); setInterval(renderEvents, 60000);
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
