@@ -10,3 +10,5 @@ only APPROVED strategies emit BUY/SELL signals with ATR SL/TP -> every signal is
 Page: `/engine`  API: `/api/engine/{status,overview,strategies,signals,candles}`
 More history: `POST /api/engine/backfill?chunks=20` (send `X-Admin-Key` if `ENGINE_ADMIN_KEY` is set).
 Signals only - no order execution. Run a single web worker.
+
+Deploy: Railway start command comes from `Procfile`.
