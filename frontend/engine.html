@@ -1,0 +1,23 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GOLD AI LAB | Signal Engine</title><link rel="stylesheet" href="/static/style.css">
+<style>:root{--gold:#d9b25f;--panel:#111a2b;--border:#1f2a40;--muted:#8591a5;--green:#2fb88a;--red:#e5575a}
+body{padding:18px;background:#0a101c;color:#e6ebf2;font:13px system-ui,sans-serif}h1{font-size:20px;color:var(--gold);margin-bottom:12px}.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:14px}
+.c{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;overflow-x:auto}.c h3{font-size:11px;letter-spacing:.1em;color:var(--muted);margin:0 0 8px}
+.big{font-size:26px;font-weight:bold}table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:5px;border-top:1px solid var(--border);text-align:left}th{color:var(--muted);border:0}
+.BUY,.WIN,.ok{color:var(--green)}.SELL,.LOSS{color:var(--red)}.WAIT,.OPEN,.NO{color:var(--muted)}small{color:var(--muted)}a{color:var(--gold)}</style></head><body>
+<h1>🟡 GOLD AI LAB · Signal Engine <small id="st"></small> <small><a href="/">← Dashboard</a></small></h1><div class="g" id="cons"></div>
+<div class="c"><h3>STRATEGY ACCURACY (backtest on unseen 30% data)</h3><table id="strat"></table></div><br>
+<div class="c"><h3>LIVE SIGNAL TRACK RECORD (real outcomes after signal)</h3><table id="acc"></table></div><br>
+<div class="c"><h3>LATEST SIGNALS</h3><table id="sig"></table></div>
+<p><small>Signals only — no orders are placed. Backtest and live accuracy are historical and do not guarantee future results.</small></p>
+<script>
+const f=(v,d=2)=>v==null?'—':Number(v).toFixed(d),T=t=>new Date(t*1000).toISOString().slice(5,16).replace('T',' ');
+const J=u=>fetch(u).then(r=>r.json());
+async function go(){try{const[o,s,g,st]=await Promise.all([J('/api/engine/overview'),J('/api/engine/strategies'),J('/api/engine/signals'),J('/api/engine/status')]);
+document.getElementById('st').textContent=st.engine.last_cycle?'· updated '+T(st.engine.last_cycle)+(st.engine.error?' · '+st.engine.error:''):'· starting…';
+cons.innerHTML=Object.entries(o).map(([r,v])=>`<div class="c"><h3>M${r} · ${v.candles} candles stored</h3><div class="big ${v.consensus.split(' ')[0]}">${v.consensus}</div><small>${v.long} long / ${v.short} short of ${v.approved} approved · price ${f(v.last_price)}</small></div>`).join('');
+strat.innerHTML='<tr><th>TF</th><th>Strategy</th><th>Win%</th><th>PF</th><th>Return%</th><th>MaxDD%</th><th>Trades</th><th>Status</th></tr>'+s.map(x=>`<tr><td>M${x.resolution}</td><td>${x.strategy} <small>${x.params}</small></td><td>${f(x.test_win_rate,1)}</td><td>${f(x.test_pf)}</td><td>${f(x.test_return)}</td><td>${f(x.test_dd)}</td><td>${x.test_trades}</td><td class="${x.approved?'ok':'OPEN'}">${x.approved?'APPROVED':'rejected'}</td></tr>`).join('');
+acc.innerHTML='<tr><th>Strategy</th><th>TF</th><th>Wins</th><th>Losses</th><th>Open</th><th>Live win%</th><th>Avg R</th></tr>'+(g.live_accuracy.map(x=>`<tr><td>${x.strategy_name}</td><td>M${x.resolution}</td><td>${x.wins}</td><td>${x.losses}</td><td>${x.open}</td><td>${f(x.live_win_rate,1)}</td><td>${f(x.avg_r)}</td></tr>`).join('')||'<tr><td colspan=7><small>No signals yet.</small></td></tr>');
+sig.innerHTML='<tr><th>Time</th><th>TF</th><th>Dir</th><th>Entry</th><th>SL</th><th>TP</th><th>Result</th><th>R</th></tr>'+g.signals.map(x=>`<tr><td>${T(x.candle_time)}</td><td>M${x.resolution}</td><td class="${x.direction}">${x.direction}</td><td>${f(x.price)}</td><td>${f(x.sl)}</td><td>${f(x.tp)}</td><td class="${x.status}">${x.status}</td><td>${f(x.result_r)}</td></tr>`).join('')}catch(e){st.textContent='· waiting for API…'}}
+go();setInterval(go,15000);
+</script></body></html>

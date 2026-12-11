@@ -59,7 +59,15 @@ TABLES = [
     "market_sources",
     "news_articles",
     "economic_events",
-    "system_logs"
+    "system_logs",
+    "ai_signals",
+    "ai_research",
+    "ai_backtest",
+    "binary_signals",
+    "btc_signals",
+    "eng_candles",
+    "eng_strategy_results",
+    "eng_signals"
 ]
 
 RESOLUTIONS = {"1", "5", "15", "30", "60", "240"}
@@ -269,8 +277,9 @@ def database_summary():
         results = {}
         with engine.connect() as connection:
             for table in TABLES:
-                query = text(f"SELECT COUNT(*) FROM public.{table}")
-                results[table] = connection.execute(query).scalar_one()
+                # tables that do not exist yet (fresh database) count as 0 instead of failing the whole summary
+                exists = connection.execute(text("SELECT to_regclass(:n)"), {"n": f"public.{table}"}).scalar()
+                results[table] = connection.execute(text(f"SELECT COUNT(*) FROM public.{table}")).scalar_one() if exists else 0
         return {"status": "success", "database": "connected", "tables": results}
     except Exception:
         logger.exception("Database summary failed")
@@ -1011,9 +1020,20 @@ from app import pa  # noqa: E402
 
 app.include_router(pa.router)
 
+from app.engine import runner as engine_runner  # noqa: E402
+from app.engine_api import router as engine_router  # noqa: E402
+
+app.include_router(engine_router)
+
+
+@app.get("/engine", include_in_schema=False)
+def engine_page():
+    return FileResponse(FRONTEND_DIR / "engine.html")
+
 
 @app.on_event("startup")
 async def start_ai_signals():
     await start_background()
     await binary.start_background()
     await btc.start_background()
+    engine_runner.start()
