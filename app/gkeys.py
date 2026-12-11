@@ -13,7 +13,7 @@ router = APIRouter()
 
 # Railway Variables: GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3 (in this order).
 # One key is used until its limit ends, then the next key takes over automatically.
-ENV_NAMES = ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3")
+ENV_NAMES = ("GEMINI_API_KEY",) + tuple(f"GEMINI_API_KEY_{i}" for i in range(2, 16))  # 15 keys
 COOLDOWN = max(1, int(os.getenv("GEMINI_KEY_COOLDOWN_MINUTES", "15"))) * 60
 BAD_KEY_COOLDOWN = 6 * 3600
 
@@ -95,6 +95,27 @@ def _why(response):
         return ""
 
 
+
+def _is_daily(response):
+    """True when Google says the per-DAY quota of this key is used up."""
+    try:
+        return "PerDay" in response.text
+    except Exception:
+        return False
+
+
+def _until_reset():
+    """Seconds until the Gemini daily quota resets (midnight Pacific time)."""
+    try:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("America/Los_Angeles"))
+        nxt = (now + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0)
+        return max(60, int((nxt - now).total_seconds()))
+    except Exception:
+        return 6 * 3600
+
+
 def _bad_key(response):
     if response.status_code in (401, 403):
         return True
@@ -128,6 +149,7 @@ async def generate(body, models, url_template, timeout=60, role="main"):
             for slot, key in pool:
                 headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
                 limited = False
+                daily_hit, other_429 = False, False
                 for model in models:
                     response = await client.post(url_template.format(model=model), headers=headers, json=body)
                     record(slot, response.status_code)
@@ -137,6 +159,10 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                         continue
                     if response.status_code == 429:
                         limited = True
+                        if _is_daily(response):
+                            daily_hit = True
+                        else:
+                            other_429 = True
                         last_error = f"{model}: লিমিট শেষ (429)" + _why(response)
                         notes.append(last_error)
                         continue
@@ -154,7 +180,7 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                         STATE["current"] = slot
                     return response.json(), model, None
                 if limited:
-                    _cooldown(slot, COOLDOWN)
+                    _cooldown(slot, _until_reset() if (daily_hit and not other_429) else COOLDOWN)
                     logger.warning("Gemini key %s limit reached, switching to next key", slot)
         return None, None, "; ".join(dict.fromkeys(notes)) or last_error
     except Exception as error:
