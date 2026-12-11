@@ -1025,6 +1025,10 @@ from app.engine_api import router as engine_router  # noqa: E402
 
 app.include_router(engine_router)
 
+from app import strategy_history  # noqa: E402
+
+app.include_router(strategy_history.router)
+
 
 @app.get("/engine", include_in_schema=False)
 def engine_page():
@@ -1037,3 +1041,4 @@ async def start_ai_signals():
     await binary.start_background()
     await btc.start_background()
     engine_runner.start()
+    await strategy_history.start_background()
