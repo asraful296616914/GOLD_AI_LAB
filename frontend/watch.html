@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Watch — GOLD AI LAB</title>
+<style>
+:root{--bg:#0b0e14;--card:#131722;--line:#232a3a;--txt:#d6dbe6;--mut:#7d8798;--up:#26a69a;--dn:#ef5350;--gold:#f0b90b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,"Noto Sans Bengali",sans-serif;padding:10px}
+h1{font-size:16px;margin:2px 0 10px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+h1 small{color:var(--mut);font-weight:400;font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.name{font-weight:700;font-size:15px}.price{font-size:18px;font-weight:700;color:var(--gold)}
+.meta{color:var(--mut);font-size:12px;margin:2px 0 8px}
+.badge{font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--line);color:var(--mut)}
+.badge.ok{color:var(--up);border-color:var(--up)}.badge.bad{color:var(--dn);border-color:var(--dn)}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:7px 0;border-top:1px solid var(--line)}
+.row .s{font-weight:600;word-break:break-word}.BUY{color:var(--up)}.SELL{color:var(--dn)}
+.row .d{color:var(--mut);font-size:12px}
+.bar{grid-column:1/3;height:5px;background:var(--line);border-radius:3px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--mut)}.bar.done i{background:var(--up)}
+.tag{font-size:11px;color:#0b0e14;background:var(--up);padding:0 6px;border-radius:8px;margin-left:6px}
+.none{color:var(--mut);padding:6px 0}
+.ev{font-size:12px;padding:5px 0;border-top:1px solid var(--line)}.ev b{color:var(--gold)}
+.pair{margin-top:6px;font-weight:600}
+</style>
+</head>
+<body>
+<h1>⏱ প্রতি-সেকেন্ড স্ট্র্যাটেজি ওয়াচ <small id="top"></small></h1>
+<div id="app"></div>
+<div class="card"><div class="name">সাম্প্রতিক ঘটনা</div><div id="events"></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const NAMES={gold:"GOLD · XAU/USD",btc:"BITCOIN · BTC/USD",binary:"BINARY"};
+const STATUS={watching:["ok","নজর রাখছে"],no_live_price:["bad","লাইভ প্রাইস নেই"],market_closed:["bad","মার্কেট বন্ধ"],stale_data:["bad","ডেটা পুরোনো"],
+outside_session:["","সেশনের বাইরে"],no_backtest:["bad","ব্যাকটেস্ট নেই"],off:["","বন্ধ"],idle:["","অপেক্ষা"]};
+function badge(s){const b=STATUS[s]||["",s];return `<span class="badge ${b[0]}">${esc(b[1])}</span>`}
+function rows(list,need,binary){
+  if(!list||!list.length)return '<div class="none">এই মুহূর্তে কোনো ম্যাচ নেই</div>';
+  return list.map(r=>{
+    const pct=Math.min(100,Math.round(r.held/need*100));
+    const lv=(!binary&&r.entry!=null)?`এন্ট্রি ${r.entry} · SL ${r.stop_loss} · TP ${r.take_profit}`:(binary?`ক্যান্ডেল ক্লোজ ${r.closes_in}s পরে`:"");
+    const acc=r.acc!=null?` · ব্যাকটেস্ট ${r.acc}%`:"";
+    return `<div class="row"><div class="s">${esc(r.strategy)} <span class="${esc(r.direction)}">${esc(r.direction)}</span> · ${esc(r.tf)}${r.vetted?" ✓":""}${r.confirmed?'<span class="tag">কনফার্মড</span>':""}</div>
+    <div class="d">${r.held}/${need}s</div><div class="d" style="grid-column:1/3">${lv}${acc}</div>
+    <div class="bar ${r.confirmed?"done":""}"><i style="width:${pct}%"></i></div></div>`}).join("");
+}
+function card(name,s,need){
+  const meta=`শেষ হিসাব: ${s.last_eval?new Date(s.last_eval*1000).toLocaleTimeString():"—"} · ${s.eval_ms!=null?s.eval_ms+"ms":""} · চক্র ${s.cycle_s!=null?s.cycle_s+"s":"—"}${s.error?" · ⚠ "+esc(s.error):""}`;
+  if(name==="binary"){
+    const pairs=Object.entries(s.pairs||{}).map(([p,ps])=>`<div class="pair">${esc(p)} <span class="price" style="font-size:15px">${ps.price??"—"}</span> ${badge(ps.status)} <span class="meta">${ps.age!=null?ps.age+"s আগে":""}</span></div>${rows(ps.matches,need,true)}`).join("");
+    return `<div class="card"><div class="head"><span class="name">${NAMES[name]}</span>${badge(s.status)}</div><div class="meta">${meta}<br>বাইনারি সিগন্যাল ক্যান্ডেল ক্লোজে কনফার্ম হয়ে যায়; এখানে শুধু লাইভ ম্যাচ।</div>${pairs||'<div class="none">অপেক্ষা…</div>'}</div>`;
+  }
+  return `<div class="card"><div class="head"><span class="name">${NAMES[name]}</span><span class="price">${s.price??"—"}</span></div>
+  <div class="meta">${badge(s.status)} ${s.age!=null?"টিক "+s.age+"s আগে · ":""}${meta}</div>${rows(s.matches,need,false)}</div>`;
+}
+async function tick(){
+  try{
+    const d=await (await fetch("/api/watch/status",{cache:"no-store"})).json();
+    $("top").textContent=`কনফার্ম: ${d.confirm_min_s}/${d.confirm_window_s}s · কুলডাউন ${d.cooldown_min}মি`;
+    $("app").innerHTML=["gold","btc","binary"].map(n=>card(n,d.sections[n]||{},d.confirm_min_s)).join("");
+    $("events").innerHTML=(d.events||[]).length?d.events.map(e=>`<div class="ev"><b>${esc(e.section)}</b> · ${new Date(e.t*1000).toLocaleTimeString()} · ${esc(e.text)}</div>`).join(""):'<div class="none">এখনো কোনো কনফার্মড সিগন্যাল নেই</div>';
+  }catch(e){$("top").textContent="সংযোগ নেই…"}
+}
+tick();setInterval(tick,1000);
+</script>
+</body>
+</html>

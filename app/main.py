@@ -1029,6 +1029,10 @@ from app import strategy_history  # noqa: E402
 
 app.include_router(strategy_history.router)
 
+from app import watch  # noqa: E402
+
+app.include_router(watch.router)
+
 
 @app.get("/engine", include_in_schema=False)
 def engine_page():
@@ -1042,3 +1046,7 @@ async def start_ai_signals():
     await btc.start_background()
     engine_runner.start()
     await strategy_history.start_background()
+    try:
+        await watch.start_background()
+    except Exception:
+        logger.exception("Per-second watcher failed to start")
