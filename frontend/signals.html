@@ -89,10 +89,7 @@ th{color:var(--muted);font-weight:600}
   <div class="muted" id="bt-note" style="margin-top:6px"></div>
 </div>
 <div class="card"><h2>স্ট্র্যাটেজির ফলাফল</h2><div id="stats" class="grid"></div></div>
-<div class="card"><h2>AI যাচাইয়ের লগ (সিগন্যাল প্রকাশের আগে চূড়ান্ত পরীক্ষা)</h2><div class="scroll"><table>
-  <thead><tr><th>সময়</th><th>স্ট্র্যাটেজি</th><th>দিক</th><th>রায়</th><th>কনফিডেন্স</th><th>কারণ</th></tr></thead>
-  <tbody id="rev-rows"><tr><td colspan="6" class="muted">এখনো কোনো যাচাই নেই</td></tr></tbody></table></div></div>
-<div class="card"><h2>সিগন্যাল তালিকা</h2>
+<div class="card"><h2>টেলিগ্রামে যাওয়া সিগন্যাল (বাকি সব <a href="/lab">ল্যাব লগে</a>)</h2>
   <div class="scroll"><table>
     <thead><tr><th>সময়</th><th>স্ট্র্যাটেজি</th><th>দিক</th><th>এন্ট্রি</th><th>SL</th><th>TP</th><th>কনফিডেন্স</th><th>সম্ভাব্য জয়ের হার</th><th>মান</th><th>AI রায়</th><th>অবস্থা</th></tr></thead>
     <tbody id="rows"><tr><td colspan="11" class="muted">কোনো সিগন্যাল নেই</td></tr></tbody>
@@ -113,7 +110,6 @@ async function getJSON(url, opt) {
 async function load() {
   loadPaper();
   loadContext();
-  loadReviews();
   loadSmc();
   try {
     const [st, rs, sg, stats] = await Promise.all([
@@ -124,7 +120,7 @@ async function load() {
       + " · অটো: " + (st.auto ? "প্রতি " + st.interval_minutes + " মিনিট" : "বন্ধ")
       + " · শেষ রান: " + fmtTime(st.last_run) + (st.market_closed ? " · মার্কেট বন্ধ" : "")
       + " · অটো ব্যাকটেস্ট: " + (st.backtest_auto_hours ? "প্রতি " + st.backtest_auto_hours + " ঘণ্টা (অনুমোদিত কৌশল: " + (Object.keys(st.approved || {}).map(function (t) { return t + "=" + st.approved[t].length; }).join(", ") || "এখনো যাচাই হয়নি") + ")" : "বন্ধ")
-      + (st.strict_gate ? " · কড়া গেট চালু (খারাপ সিগন্যাল আটকায়)" : " · সব সিগন্যাল আসে, সাথে সম্ভাব্য জয়ের হার")
+      + " · এখানে শুধু AI পাস করা সিগন্যাল"
       + (st.last_diag ? " · শেষ সাইকেল: কাঁচা সিগন্যাল " + st.last_diag.raw_signals + ", অনুমোদিত " + st.last_diag.passed_quality_gate : "");
     const r = rs.research;
     $("research").innerHTML = r
@@ -388,16 +384,6 @@ async function loadOutlook() {
 }
 $("cal-cur").addEventListener("change", renderCalendar);
 $("cal-imp").addEventListener("change", renderCalendar);
-async function loadReviews() {
-  try {
-    const d = await getJSON("/api/ai/reviews?limit=12");
-    const cls = { APPROVE: "WIN", REJECT: "LOSS", WAIT: "OPEN", BLOCKED: "LOSS" };
-    $("rev-rows").innerHTML = d.reviews.length ? d.reviews.map(r =>
-      '<tr><td>' + fmtTime(r.created_at) + '</td><td>' + esc(r.strategy) + '</td><td><span class="badge ' + esc(r.direction) + '">' + esc(r.direction) + '</span></td>'
-      + '<td><span class="badge ' + (cls[r.verdict] || "OPEN") + '">' + esc(r.verdict) + '</span></td><td>' + esc(r.confidence) + '%</td><td style="white-space:normal;min-width:220px">' + esc(r.reason) + '</td></tr>'
-    ).join("") : '<tr><td colspan="6" class="muted">এখনো কোনো যাচাই নেই</td></tr>';
-  } catch (e) {}
-}
 async function postJSON(url, body) {
   try {
     const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });

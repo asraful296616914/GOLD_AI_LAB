@@ -68,6 +68,19 @@ select{background:#0f1626;color:var(--text);border:1px solid var(--line);border-
   <div class="muted" style="margin-top:8px">AI যেগুলো মূল তালিকায় পাঠায়নি সেগুলোও ল্যাবে চলে, তাই দুই দলের জয়ের হার পাশাপাশি দেখা যায়।</div>
 </div>
 
+<div class="card"><h2>জয়ের হার: টেলিগ্রামে গেছে বনাম যায়নি</h2><div class="grid" id="sent-compare"></div></div>
+
+<div class="card"><h2>₿ BTC: সব সিগন্যালের লগ</h2>
+  <div class="scroll"><table><thead><tr>
+    <th>সময়</th><th>কৌশল</th><th>TF</th><th>দিক</th><th>ফল</th><th>টেলিগ্রাম</th><th>AI</th><th>নোট</th>
+  </tr></thead><tbody id="btc-rows"><tr><td colspan="8" class="muted">লোড হচ্ছে...</td></tr></tbody></table></div>
+</div>
+
+<div class="card"><h2>AI যাচাইয়ের লগ</h2>
+  <div class="scroll"><table><thead><tr><th>সময়</th><th>কৌশল</th><th>দিক</th><th>রায়</th><th>কারণ</th></tr></thead>
+  <tbody id="rev-rows"><tr><td colspan="5" class="muted">লোড হচ্ছে...</td></tr></tbody></table></div>
+</div>
+
 <div class="card"><h2>স্ট্র্যাটেজির অবস্থা</h2>
   <div style="margin-bottom:8px"><select id="filter">
     <option value="ALL">সব</option><option value="PROMOTED">প্রমোটেড (মূল তালিকায় যেতে পারে)</option>
@@ -155,10 +168,42 @@ function renderSignals(list) {
     : '<tr><td colspan="8" class="muted">এখনো কোনো সিগন্যাল নেই</td></tr>';
 }
 
+async function loadLogs() {
+  try {
+    const [gm, gl, bm, bl, btc, rev] = await Promise.all([
+      getJson("/api/ai/stats?track=MAIN"), getJson("/api/ai/stats?track=LAB"),
+      getJson("/api/btc/stats?track=MAIN"), getJson("/api/btc/stats?track=LAB"),
+      getJson("/api/btc/signals?track=ALL&limit=100"), getJson("/api/ai/reviews?limit=30"),
+    ]);
+    const tile = (label, w, l, open) => stat(label, `${w + l ? pct(w / (w + l) * 100) : "-"} <span class="muted">(${w} জয় / ${l} হার / ${open} চলছে)</span>`);
+    const gold = (label, d) => {
+      const sum = (k) => d.strategies.reduce((a, s) => a + Number(s[k] || 0), 0);
+      return tile(label, sum("wins"), sum("losses"), sum("open"));
+    };
+    const coin = (label, d) => tile(label, d.total.WIN, d.total.LOSS, d.total.OPEN);
+    $("sent-compare").innerHTML = gold("গোল্ড · টেলিগ্রামে গেছে", gm) + gold("গোল্ড · শুধু লগ", gl) +
+      coin("BTC · টেলিগ্রামে গেছে", bm) + coin("BTC · শুধু লগ", bl);
+    $("btc-rows").innerHTML = btc.signals.length ? btc.signals.map((s) => `<tr>
+      <td>${bdTime(s.created_at)}</td><td><b>${esc(s.strategy)}</b></td><td>${esc(s.timeframe)}</td>
+      <td><span class="badge ${esc(s.direction)}">${esc(s.direction)}</span></td>
+      <td><span class="badge ${esc(s.status)}">${STATUS_BN[s.status] || esc(s.status)}</span></td>
+      <td>${s.telegram_sent ? "✔ গেছে" : "-"}</td><td>${esc(s.ai_verdict || "-")}</td><td class="wrap">${esc(s.note || "")}</td></tr>`).join("")
+      : '<tr><td colspan="8" class="muted">এখনো কোনো BTC সিগন্যাল নেই</td></tr>';
+    $("rev-rows").innerHTML = rev.reviews.length ? rev.reviews.map((r) => `<tr>
+      <td>${bdTime(r.created_at)}</td><td>${esc(r.strategy)}</td><td><span class="badge ${esc(r.direction)}">${esc(r.direction)}</span></td>
+      <td>${esc(r.verdict)}</td><td class="wrap">${esc(r.reason)}</td></tr>`).join("")
+      : '<tr><td colspan="5" class="muted">এখনো কোনো যাচাই নেই</td></tr>';
+  } catch (error) {
+    console.warn("Logs unavailable:", error);
+  }
+}
+loadLogs();
+setInterval(loadLogs, 60000);
+
 async function load() {
   try {
     const [lab, paper, signals] = await Promise.all([
-      getJson("/api/ai/lab/strategies"), getJson("/api/ai/paper?track=ALL"), getJson("/api/ai/signals?track=ALL&limit=60"),
+      getJson("/api/ai/lab/strategies"), getJson("/api/ai/paper?track=ALL"), getJson("/api/ai/signals?track=ALL&limit=200"),
     ]);
     LAB = lab;
     renderRules(lab.thresholds); renderSummary(lab, paper); renderStrategies(); renderSignals(signals.signals);
