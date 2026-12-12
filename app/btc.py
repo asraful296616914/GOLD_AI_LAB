@@ -204,6 +204,12 @@ def lab_rows(strategy, tf_label):
     )
 
 
+def recent_signals(now):
+    return db_rows(
+        "SELECT strategy, direction FROM btc_signals WHERE created_at > :since", {"since": now - desk.AGREE_WINDOW}
+    )
+
+
 def open_exists(strategy, direction, tf_label, since):
     return bool(db_rows(
         "SELECT 1 FROM btc_signals WHERE strategy = :s AND direction = :d AND timeframe = :tf AND status = 'OPEN' "
@@ -353,15 +359,18 @@ async def publish_batch(rows):
                 row["note"] = "শুধু লগ: ব্যাকটেস্ট/লাইভ রেকর্ড যথেষ্ট ভালো নয়"
                 row["weak_note"] = "ব্যাকটেস্ট/লাইভ রেকর্ড দুর্বল"
         review = [r for r in fresh if sg.SEND_ALL or r.get("eligible", True)]
+        side = desk.agreed_side([*rows, *await asyncio.to_thread(recent_signals, now)])
+        for row in review:
+            if row["direction"] != side:
+                row["note"] = "শুধু লগ: যথেষ্ট স্ট্র্যাটেজি একমত নয়"
+        review = [r for r in review if r["direction"] == side]
         open_trades = await asyncio.to_thread(open_sent_trades, now)
         last_at = await asyncio.to_thread(last_signal_time)
         if MIN_GAP and last_at and now - last_at < MIN_GAP:
-            # inside the gap only signals against an open trade are looked at, so the AI can still switch sides
-            against = [r for r in review if any(t["direction"] != r["direction"] for t in open_trades)]
+            # one signal per gap, in either direction
             for row in review:
-                if row not in against:
-                    row["note"] = "শুধু লগ: আগের সিগন্যালের বিরতির মধ্যে"
-            review = against
+                row["note"] = "শুধু লগ: আগের সিগন্যালের বিরতির মধ্যে"
+            review = []
 
         candidates, decision = [], None
         if review:
@@ -376,6 +385,8 @@ async def publish_batch(rows):
             pick = decision["pick"]
             if pick is None and sg.SEND_ALL:
                 pick = desk.fallback_pick(decision["reviews"])
+            if pick is not None and desk.flips(open_trades, candidates[pick], decision["close"]):
+                pick = None
             for n, (row, review) in enumerate(zip(candidates, decision["reviews"])):
                 label = desk.VERDICT_TEXT[review["verdict"]]
                 row.update(ai_verdict="REJECT" if review["verdict"] == "NO" else "APPROVE",
@@ -385,8 +396,7 @@ async def publish_batch(rows):
                     row.update(desk_verdict=label, desk_note=decision["held"] or decision["note"], ai_reason=review["reason"],
                                desk_comparison=desk.comparison_line(candidates, n))
         elif sg.SEND_ALL or not sg.AI_REQUIRED:
-            winner = next((r for r in candidates
-                           if sg.SEND_ALL or not any(t["direction"] != r["direction"] for t in open_trades)), None)
+            winner = next((r for r in candidates if not desk.flips(open_trades, r)), None)
 
         created, sent = [], 0
         for row in fresh:

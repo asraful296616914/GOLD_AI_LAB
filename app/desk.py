@@ -173,6 +173,30 @@ async def decide(asset, candidates, open_trades, context=None, technical=None, n
     return decision
 
 
+# A signal is sent only when this many different strategies point the same way within one M15 candle.
+MIN_AGREE = max(1, int(os.getenv("MIN_AGREE", "2")))
+AGREE_WINDOW = 15 * 60
+
+
+def agreed_side(rows):
+    """"BUY" / "SELL" when enough different strategies agree and they outnumber the other side, else None."""
+    votes = {"BUY": set(), "SELL": set()}
+    for row in rows:
+        votes.get(row["direction"], set()).add(row["strategy"])
+    buy, sell = len(votes["BUY"]), len(votes["SELL"])
+    if buy == sell or max(buy, sell) < MIN_AGREE:
+        return None
+    return "BUY" if buy > sell else "SELL"
+
+
+def flips(open_trades, row, close=()):
+    """True when the row is opposite to the latest running trade and the AI did not say to close it."""
+    if not open_trades:
+        return False
+    last = open_trades[-1]
+    return last["direction"] != row["direction"] and last not in close
+
+
 def fallback_pick(reviews):
     """SEND_ALL mode, AI picked nothing: best verdict first (YES > MEDIUM > NO), then the existing ranking."""
     rank = {"YES": 0, "MEDIUM": 1, "NO": 2}

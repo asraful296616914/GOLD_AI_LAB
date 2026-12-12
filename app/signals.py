@@ -40,7 +40,7 @@ AI_INTERVAL_MIN = max(5, int(os.getenv("AI_INTERVAL_MINUTES", "5")))
 MANUAL_GAP_SECONDS = 120
 EXPIRE_SECONDS = 3 * 3600
 MAX_DAILY_SIGNALS = int(os.getenv("MAX_DAILY_SIGNALS", "0"))
-MIN_GAP_SECONDS = int(os.getenv("MIN_SIGNAL_GAP_MINUTES", "0")) * 60
+MIN_GAP_SECONDS = int(os.getenv("MIN_SIGNAL_GAP_MINUTES", "30")) * 60
 MARKET_STALE_SECONDS = 4 * 3600
 SL_ATR = 1.5
 STRICT_GATE = os.getenv("STRICT_GATE", "0") == "1"
@@ -405,6 +405,12 @@ def lab_problems(bt_accuracy, rec):
     return problems
 
 
+def recent_signals(now):
+    return db_rows(
+        "SELECT strategy, direction FROM ai_signals WHERE created_at > :since", {"since": now - desk.AGREE_WINDOW}
+    )
+
+
 def open_main_trades(now):
     """Trades already sent to the user that are still running."""
     return db_rows(
@@ -442,6 +448,7 @@ async def _publish_batch(rows, context, diag):
         ))
 
     seen, items = set(), []
+    side = desk.agreed_side([*rows, *await asyncio.to_thread(recent_signals, int(time.time()))])
     for index, row in enumerate(rows):
         key = (row["strategy"], row["direction"], row.get("timeframe", ""))
         if key in seen or await asyncio.to_thread(signal_exists, row):
@@ -477,6 +484,9 @@ async def _publish_batch(rows, context, diag):
             count("lab_not_qualified")
         else:
             row["lab_note"] = "AI রিভিউয়ের তালিকায় জায়গা হয়নি"
+        if row["direction"] != side:
+            item["eligible"], row["lab_note"] = False, "শুধু লগ: যথেষ্ট স্ট্র্যাটেজি একমত নয়"
+            count("skipped_no_agreement")
         if limited:
             item["eligible"], row["lab_note"] = False, "শুধু লগ: দৈনিক সীমা/বিরতির মধ্যে"
             count("skipped_daily_limit_or_gap")
@@ -501,6 +511,8 @@ async def _publish_batch(rows, context, diag):
             pick = decision["pick"]
             if pick is None and SEND_ALL:
                 pick = desk.fallback_pick(decision["reviews"])
+            if pick is not None and desk.flips(open_trades, candidates[pick], decision["close"]):
+                pick = None
             if pick is not None:
                 comparison = desk.comparison_line(candidates, pick)
             for n, (item, review) in enumerate(zip(shortlist, decision["reviews"])):
@@ -528,7 +540,7 @@ async def _publish_batch(rows, context, diag):
                 count("lab_ai_unavailable")
             if SEND_ALL or not AI_REQUIRED:
                 for item in shortlist:
-                    if SEND_ALL or not any(t["direction"] != item["row"]["direction"] for t in open_trades):
+                    if not desk.flips(open_trades, item["row"]):
                         winner = item
                         item["row"].update(
                             track="MAIN", mode="starter_noai" if item["starter"] else "stats_noai",
@@ -1002,7 +1014,7 @@ async def ai_lab_strategies():
     return {
         "thresholds": {"live_min": LAB_LIVE_MIN, "backtest_min": LAB_BACKTEST_MIN,
                        "min_trades": LAB_MIN_TRADES, "window": LAB_WINDOW,
-                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED, "send_all": SEND_ALL},
+                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED, "send_all": SEND_ALL, "min_agree": desk.MIN_AGREE},
         "strategies": out, "ai_effect": effect,
     }
 
@@ -1020,7 +1032,7 @@ def ai_status():
         "strict_gate": STRICT_GATE,
         "lab": {"live_min": LAB_LIVE_MIN, "backtest_min": LAB_BACKTEST_MIN,
                 "min_trades": LAB_MIN_TRADES, "window": LAB_WINDOW,
-                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED, "send_all": SEND_ALL},
+                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED, "send_all": SEND_ALL, "min_agree": desk.MIN_AGREE},
         "backtest_auto_hours": backtest.AUTO_HOURS if backtest.AUTO else None,
         "approved": {
             TF_LABEL.get(tf, tf): sorted(entry[1]["approved"])
