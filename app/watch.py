@@ -208,30 +208,26 @@ def _eval_trading(kind, m, sg, jobs):
     return list(out.values())
 
 
-async def _process(section, entries, streaks, emit, limit):
+async def _process(section, entries, streaks, emit):
+    """`emit` gets ALL newly confirmed setups at once (BUY and SELL together) and returns one True/False per setup."""
     by_key = {}
     for e in entries:
         by_key.setdefault(e["key"], e)
     streaks.update(set(by_key))
     STATE[section]["matches"] = _match_rows(by_key, streaks)
-    ready = [e for key, e in by_key.items() if streaks.confirmed(key)]
+    ready = [e for key, e in by_key.items() if streaks.confirmed(key)
+             and time.time() - LAST_EMIT.get((section, *key), 0) >= COOLDOWN]
+    if not ready:
+        return
     ready.sort(key=lambda e: (e["vetted"], e["acc"] or 0), reverse=True)
-    sent = 0
-    for e in ready:
-        if sent >= limit:
-            break
-        ck = (section, *e["key"])
-        if time.time() - LAST_EMIT.get(ck, 0) < COOLDOWN:
-            continue
-        ok = False
-        try:
-            ok = await emit(e)
-        except Exception:
-            logger.exception("Watch emit failed (%s)", section)
-        # blocked setups are retried after one minute, sent ones after the full cooldown
-        LAST_EMIT[ck] = time.time() - (0 if ok else max(0, COOLDOWN - 60))
-        if ok:
-            sent += 1
+    try:
+        done = await emit(ready)
+    except Exception:
+        logger.exception("Watch emit failed (%s)", section)
+        done = [False] * len(ready)
+    for e, ok in zip(ready, done):
+        # blocked setups are retried after one minute, recorded ones after the full cooldown
+        LAST_EMIT[(section, *e["key"])] = time.time() - (0 if ok else max(0, COOLDOWN - 60))
 
 
 # ---------------------------------------------------------------- gold
@@ -290,27 +286,31 @@ async def _stream(symbol, store, state):
             await asyncio.sleep(3)
 
 
-async def _emit_gold(m, sg, e, h1, h1_atr):
+async def _emit_gold(m, sg, entries, h1, h1_atr):
     from app import analyst
 
-    item, bt, now = e["item"], e["bt"], int(time.time())
-    est = sg.estimate(item, bt, e["flag_set"], e["vetted"]) or sg.UNKNOWN_EST
-    row = {
-        "created_at": now, "strategy": item["strategy"], "symbol": m.GOLD_SYMBOL, "timeframe": e["label"],
-        "direction": item["direction"], "entry": item["entry"], "stop_loss": item["stop_loss"],
-        "take_profit": item["take_profit"], "confidence": item.get("confidence") or 0,
-        "reason": (str(item.get("reason", "")) + " | ⏱ প্রতি-সেকেন্ড ম্যাচ কনফার্মড")[:400],
-        "accuracy": est["accuracy"], "win_sample": est["win_sample"], "quality": est["quality"],
-        "accuracy_note": est["accuracy_note"], "bt_accuracy": e["acc"],
-    }
+    now = int(time.time())
+    rows = []
+    for e in entries:
+        item, bt = e["item"], e["bt"]
+        est = sg.estimate(item, bt, e["flag_set"], e["vetted"]) or sg.UNKNOWN_EST
+        rows.append({
+            "created_at": now, "strategy": item["strategy"], "symbol": m.GOLD_SYMBOL, "timeframe": e["label"],
+            "direction": item["direction"], "entry": item["entry"], "stop_loss": item["stop_loss"],
+            "take_profit": item["take_profit"], "confidence": item.get("confidence") or 0,
+            "reason": (str(item.get("reason", "")) + " | ⏱ প্রতি-সেকেন্ড ম্যাচ কনফার্মড")[:400],
+            "accuracy": est["accuracy"], "win_sample": est["win_sample"], "quality": est["quality"],
+            "accuracy_note": est["accuracy_note"], "bt_accuracy": e["acc"],
+        })
     try:
         context = await analyst.build_context(m, h1, h1_atr, now, force=False, technical=None)
     except Exception:
         context = None
-    outcome = await sg.publish(row, context, {})
-    _event("gold", f"{item['strategy']} {item['direction']} {e['label']} @ {_r(item['entry'])} → "
-                   f"{outcome if outcome else 'ডুপ্লিকেট/লিমিট, পাঠানো হয়নি'}")
-    return outcome == "MAIN"
+    outcomes = await sg.publish_batch(rows, context, {})
+    for row, outcome in zip(rows, outcomes):
+        _event("gold", f"{row['strategy']} {row['direction']} {row['timeframe']} @ {_r(row['entry'])} → "
+                       f"{outcome if outcome else 'ডুপ্লিকেট/লিমিট, পাঠানো হয়নি'}")
+    return [bool(o) for o in outcomes]
 
 
 async def gold_step():
@@ -344,41 +344,35 @@ async def gold_step():
     h1_atr = m.calculate_atr(h1) if h1 else None
     st.update(status="watching", last_eval=int(now), eval_ms=int((time.time() - t0) * 1000), error=None)
 
-    async def emit(e):
-        return await _emit_gold(m, sg, e, h1, h1_atr)
+    async def emit(ready):
+        return await _emit_gold(m, sg, ready, h1, h1_atr)
 
-    await _process("gold", entries, STREAKS["gold"], emit, limit=2)
+    await _process("gold", entries, STREAKS["gold"], emit)
 
 
 # ---------------------------------------------------------------- BTC
-async def _emit_btc(m, sg, e):
+async def _emit_btc(m, sg, entries):
     from app import btc
 
-    item, bt, label, acc, now = e["item"], e["bt"], e["label"], e["acc"], int(time.time())
-    rec = sg.lab_record(await asyncio.to_thread(btc.lab_rows, item["strategy"], label))
-    if rec["n"] >= sg.LAB_MIN_TRADES and sg.lab_problems(acc, rec):
-        _event("btc", f"{item['strategy']} {label}: লাইভ ল্যাব রেকর্ড ভালো নয়, ব্লক")
-        return False
-    last_at = await asyncio.to_thread(btc.last_signal_time)
-    if btc.MIN_GAP and last_at and now - last_at < btc.MIN_GAP:
-        return False
-    if await asyncio.to_thread(btc.open_exists, item["strategy"], item["direction"], label, now - btc.EXPIRE_SECONDS):
-        return False
-    row = {
-        "created_at": now, "strategy": item["strategy"], "timeframe": label, "direction": item["direction"],
-        "entry": item["entry"], "stop_loss": item["stop_loss"], "take_profit": item["take_profit"],
-        "rr": round(e["rr"], 2), "confidence": int(item.get("confidence") or 0),
-        "reason": (str(item.get("reason", "")) + " | ⏱ প্রতি-সেকেন্ড ম্যাচ কনফার্মড")[:400],
-        "bt_win": acc, "bt_trades": e["trades"], "vetted": e["vetted"], "note": "",
-    }
-    if not await asyncio.to_thread(btc.insert_signal, row):
-        return False
-    _event("btc", f"{item['strategy']} {item['direction']} {label} @ {_r(item['entry'])} → সিগন্যাল তৈরি")
-    if btc.TG_NEW and await btc.tg(btc.format_new(row), "new"):
-        await asyncio.to_thread(
-            btc.db_exec, "UPDATE btc_signals SET telegram_sent = TRUE WHERE created_at = :t AND strategy = :s AND timeframe = :tf",
-            {"t": now, "s": row["strategy"], "tf": label})
-    return True
+    now = int(time.time())
+    rows = []
+    for e in entries:
+        item, label, acc = e["item"], e["label"], e["acc"]
+        rec = sg.lab_record(await asyncio.to_thread(btc.lab_rows, item["strategy"], label))
+        if rec["n"] >= sg.LAB_MIN_TRADES and sg.lab_problems(acc, rec):
+            _event("btc", f"{item['strategy']} {label}: লাইভ ল্যাব রেকর্ড ভালো নয়, ব্লক")
+            continue
+        rows.append({
+            "created_at": now, "strategy": item["strategy"], "timeframe": label, "direction": item["direction"],
+            "entry": item["entry"], "stop_loss": item["stop_loss"], "take_profit": item["take_profit"],
+            "rr": round(e["rr"], 2), "confidence": int(item.get("confidence") or 0),
+            "reason": (str(item.get("reason", "")) + " | ⏱ প্রতি-সেকেন্ড ম্যাচ কনফার্মড")[:400],
+            "bt_win": acc, "bt_trades": e["trades"], "vetted": e["vetted"], "note": "",
+        })
+    created, sent = await btc.publish_batch(rows) if rows else ([], 0)
+    for name in created:
+        _event("btc", f"{name} → রেকর্ড হয়েছে" + (" (AI রিভিউ শেষে ১টি টেলিগ্রামে)" if sent else ""))
+    return [f"{e['item']['strategy']}@{e['label']}" in created for e in entries]
 
 
 async def btc_step():
@@ -412,10 +406,10 @@ async def btc_step():
     entries = await asyncio.to_thread(_eval_trading, "btc", m, sg, jobs) if jobs else []
     st.update(status="watching" if jobs else "no_backtest", last_eval=int(now), eval_ms=int((time.time() - t0) * 1000), error=None)
 
-    async def emit(e):
-        return await _emit_btc(m, sg, e)
+    async def emit(ready):
+        return await _emit_btc(m, sg, ready)
 
-    await _process("btc", entries, STREAKS["btc"], emit, limit=btc.MAX_PER_SCAN)
+    await _process("btc", entries, STREAKS["btc"], emit)
 
 
 # ---------------------------------------------------------------- binary (watch only, signal stays at candle close)

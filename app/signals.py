@@ -20,6 +20,7 @@ from app import notify
 from app import gkeys
 from app import filters
 from app import analyst
+from app import desk
 from app import backtest
 
 logger = logging.getLogger("gold-ai-lab.signals")
@@ -64,8 +65,9 @@ LAB_WINDOW = int(os.getenv("LAB_WINDOW", "20"))                # only the most r
 # Starter mode: a strategy with fewer than LAB_MIN_TRADES finished lab trades has no record yet, so its signals are
 # not blocked (they still go through the AI check). Set STARTER_MODE=0 to require the full rules from day one.
 STARTER_MODE = os.getenv("STARTER_MODE", "1") == "1"
-# AI_REQUIRED=1: never send a signal when the AI could not review it (e.g. all Gemini keys are rate-limited).
-AI_REQUIRED = os.getenv("AI_REQUIRED", "0") == "1"
+# AI_REQUIRED (default 1): never send a signal when the AI could not review it (e.g. all Gemini keys are rate-limited).
+# Set AI_REQUIRED=0 to send without AI in that case (never against an open trade).
+AI_REQUIRED = os.getenv("AI_REQUIRED", "1") == "1"
 TRACKS = ("MAIN", "LAB", "ALL")
 
 STATE = {"last_run": None, "last_error": None, "market_closed": False}
@@ -108,6 +110,8 @@ DDL = [
     "ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS live_sample INTEGER",
     "ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS live_avg_r DOUBLE PRECISION",
     "CREATE INDEX IF NOT EXISTS ai_signals_track_idx ON ai_signals (track, id)",
+    "ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS desk_closed_at BIGINT",
+    "ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS desk_exit_price DOUBLE PRECISION",
     "CREATE TABLE IF NOT EXISTS ai_briefs (id BIGSERIAL PRIMARY KEY, created_at BIGINT NOT NULL, data TEXT NOT NULL)",
 ]
 
@@ -307,7 +311,7 @@ async def resolve_open(m, symbol):
                 "UPDATE ai_signals SET status=:status, closed_at=:closed WHERE id=:id",
                 {"status": outcome, "closed": now, "id": signal["id"]},
             )
-            if signal.get("track") == "MAIN":
+            if signal.get("track") == "MAIN" and not signal.get("desk_closed_at"):
                 asyncio.create_task(notify.notify_result(signal, outcome))
 
 
@@ -398,78 +402,152 @@ def lab_problems(bt_accuracy, rec):
     return problems
 
 
+def open_main_trades(now):
+    """Trades already sent to the user that are still running."""
+    return db_rows(
+        "SELECT * FROM ai_signals WHERE track='MAIN' AND status='OPEN' AND desk_closed_at IS NULL "
+        "AND created_at > :since ORDER BY id",
+        {"since": now - EXPIRE_SECONDS},
+    )
+
+
 async def publish(row, context, diag=None):
-    """Every signal is recorded in the lab. Only qualified strategies + AI approval reach MAIN (and Telegram).
-    Returns "MAIN", "LAB" or False (duplicate / limit)."""
+    """One signal. Returns "MAIN", "LAB" or False (duplicate / limit)."""
+    return (await publish_batch([row], context, diag))[0]
+
+
+async def publish_batch(rows, context, diag=None):
+    """Every signal is recorded in the lab. All qualified ones of this batch are reviewed by the AI together and at most
+    one (the side the AI picks) reaches MAIN and Telegram. Returns "MAIN" / "LAB" / False for each row."""
+    async with desk.LOCKS["gold"]:
+        return await _publish_batch(rows, context, diag)
+
+
+async def _publish_batch(rows, context, diag):
     def count(key):
         if diag is not None:
             diag[key] = diag.get(key, 0) + 1
 
-    if await asyncio.to_thread(signal_exists, row):
-        count("skipped_duplicate_open_signal")
-        return False
+    results = [False] * len(rows)
+    event = (context or {}).get("blackout")
+    session_text = ((context or {}).get("session") or {}).get("text")
+    limited = False
     if MAX_DAILY_SIGNALS or MIN_GAP_SECONDS:
         today_count, last_at = await asyncio.to_thread(signals_today, int(time.time()))
-        if (MAX_DAILY_SIGNALS and today_count >= MAX_DAILY_SIGNALS) or (
+        limited = bool((MAX_DAILY_SIGNALS and today_count >= MAX_DAILY_SIGNALS) or (
             MIN_GAP_SECONDS and last_at and time.time() - last_at < MIN_GAP_SECONDS
-        ):
+        ))
+
+    seen, items = set(), []
+    for index, row in enumerate(rows):
+        key = (row["strategy"], row["direction"], row.get("timeframe", ""))
+        if key in seen or await asyncio.to_thread(signal_exists, row):
+            count("skipped_duplicate_open_signal")
+            continue
+        if limited:
             count("skipped_daily_limit_or_gap")
-            return False
+            continue
+        seen.add(key)
 
-    rec = lab_record(await asyncio.to_thread(lab_rows, row["strategy"], row.get("timeframe", "")))
-    problems = lab_problems(row.get("bt_accuracy"), rec)
-    live_note = (
-        f"লাইভ ল্যাব রেকর্ড (শেষ {rec['n']} ট্রেড): জয় {rec['accuracy']}% · গড় R {rec['avg_r']:+.2f}"
-        if rec["n"] else "লাইভ ল্যাব রেকর্ড: এখনো কোনো ট্রেড শেষ হয়নি"
-    )
-    row = {**row, "live_accuracy": rec["accuracy"], "live_sample": rec["n"], "live_avg_r": rec["avg_r"],
-           "live_note": live_note}
-    note = row.get("reason", "")
-    event = (context or {}).get("blackout")
-    if event:
-        note += " | ⚠ বড় ইভেন্টের কাছাকাছি: " + event["name"]
-
-    track, ai_verdict, lab_note, ai_reason, mode = "LAB", None, "", "", None
-    starter = STARTER_MODE and rec["n"] < LAB_MIN_TRADES
-    if problems and not starter:
-        lab_note = "ল্যাবে আছে: " + "; ".join(problems)
-        count("lab_not_qualified")
-    else:
-        warm = f"স্টার্টার মোড (লাইভ ল্যাব ট্রেড {rec['n']}/{LAB_MIN_TRADES})" if starter else "যোগ্য কৌশল"
-        verdict = await analyst.review(row, context) if context else None
-        if verdict and verdict["verdict"] in ("APPROVE", "REJECT", "WAIT"):
-            ai_verdict, ai_reason = verdict["verdict"], verdict["reason"]
-            note += " | AI যাচাই (" + ai_verdict + "): " + ai_reason
-            if ai_verdict == "APPROVE":
-                track, mode = "MAIN", ("starter" if starter else "ai")
-                lab_note = f"{warm} + AI অনুমোদন → মূল তালিকা"
-                row = {**row, "confidence": verdict["confidence"], "ai_confidence": verdict["confidence"]}
-                count("promoted_to_main")
-            else:
-                lab_note = f"{warm}, কিন্তু AI মূল তালিকায় পাঠায়নি ({ai_verdict}): {ai_reason}"
-                count("lab_ai_not_approved")
-        elif AI_REQUIRED:
-            lab_note = f"{warm}, কিন্তু AI যাচাই হয়নি (লিমিট/ত্রুটি) এবং AI বাধ্যতামূলক, তাই শুধু ল্যাবে"
-            note += " | (AI যাচাই হয়নি)"
-            count("lab_ai_unavailable")
+        own_ai = row.get("strategy") == "GEMINI_V1"    # cannot be backtested
+        if own_ai:
+            rec, problems, starter = lab_record([]), [], STARTER_MODE
+            if not STARTER_MODE:
+                problems = ["Gemini-র নিজস্ব সিগন্যাল ব্যাকটেস্ট করা যায় না"]
+            live_note = row.get("accuracy_note") or ""
         else:
-            track, mode = "MAIN", ("starter_noai" if starter else "stats_noai")
-            lab_note = f"{warm}; AI যাচাই হয়নি (লিমিট/ত্রুটি), তাই AI ছাড়াই পাঠানো হলো"
-            note += " | (AI যাচাই হয়নি)"
-            count("main_without_ai")
-        if starter and problems:
-            lab_note += " | ⚠ ভবিষ্যতে শর্ত: " + "; ".join(problems)
+            rec = lab_record(await asyncio.to_thread(lab_rows, row["strategy"], row.get("timeframe", "")))
+            problems = lab_problems(row.get("bt_accuracy"), rec)
+            starter = STARTER_MODE and rec["n"] < LAB_MIN_TRADES
+            live_note = (
+                f"লাইভ ল্যাব রেকর্ড (শেষ {rec['n']} ট্রেড): জয় {rec['accuracy']}% · গড় R {rec['avg_r']:+.2f}"
+                if rec["n"] else "লাইভ ল্যাব রেকর্ড: এখনো কোনো ট্রেড শেষ হয়নি"
+            )
+        note = row.get("reason", "")
+        if event:
+            note += " | ⚠ বড় ইভেন্টের কাছাকাছি: " + event["name"]
+        row = {**row, "live_accuracy": rec["accuracy"], "live_sample": rec["n"], "live_avg_r": rec["avg_r"],
+               "live_note": live_note, "reason": note, "track": "LAB", "ai_verdict": None,
+               "session_text": session_text, "risk_event": event["name"] if event else None}
+        item = {"index": index, "row": row, "eligible": not problems or starter, "starter": starter, "own_ai": own_ai}
+        if not item["eligible"]:
+            row["lab_note"] = "ল্যাবে আছে: " + "; ".join(problems)
+            count("lab_not_qualified")
+        else:
+            row["lab_note"] = "AI রিভিউয়ের তালিকায় জায়গা হয়নি"
+        items.append(item)
 
-    row = {**row, "reason": note[:400], "ai_verdict": ai_verdict, "track": track, "mode": mode, "lab_note": lab_note[:400],
-           "ai_reason": ai_reason, "session_text": ((context or {}).get("session") or {}).get("text"),
-           "risk_event": event["name"] if event else None}
-    added = await asyncio.to_thread(insert_signal, row)
-    if not added:
-        count("skipped_duplicate_open_signal")
-        return False
-    if track == "MAIN":
-        asyncio.create_task(notify.notify_new(row))
-    return track
+    eligible = [i for i in items if i["eligible"]]
+    winner, close = None, []
+    if eligible:
+        picked = desk.shortlist([i["row"] for i in eligible], lambda r: r.get("bt_accuracy") or 0)
+        shortlist = [eligible[n] for n in picked]
+        candidates = [i["row"] for i in shortlist]
+        now = int(time.time())
+        open_trades = desk.still_running(await asyncio.to_thread(open_main_trades, now), candidates[0]["entry"])
+        technical = None
+        if not (context or {}).get("technical"):
+            from app import main as m
+            technical = await desk.technical_snapshot(m, m.GOLD_SYMBOL)
+        decision = await desk.decide("gold (XAU/USD)", candidates, open_trades, context, technical, now)
+
+        if decision:
+            comparison = ""
+            if decision["pick"] is not None:
+                comparison = desk.comparison_line(candidates, decision["pick"])
+            for n, (item, review) in enumerate(zip(shortlist, decision["reviews"])):
+                row = item["row"]
+                label = desk.VERDICT_TEXT[review["verdict"]]
+                row["ai_verdict"] = "REJECT" if review["verdict"] == "NO" else "APPROVE"
+                row["reason"] += f" | AI ({label}): {review['reason']}"
+                if n == decision["pick"]:
+                    winner, close = item, decision["close"]
+                    row.update(
+                        track="MAIN", confidence=review["confidence"], ai_confidence=review["confidence"],
+                        ai_reason=review["reason"], desk_verdict=label, desk_note=decision["note"],
+                        desk_comparison=comparison, lab_note=f"AI বেছে নিয়েছে ({label}) → মূল তালিকা",
+                        mode="gemini" if item["own_ai"] else ("starter" if item["starter"] else "ai"),
+                    )
+                    count("promoted_to_main")
+                else:
+                    why = decision["held"] or ("" if review["verdict"] == "NO" else "AI অন্যটা বেছেছে বা কিছুই বাছেনি")
+                    row["lab_note"] = f"AI: {label}. {why} {review['reason']}".strip()
+                    count("lab_ai_not_approved")
+        else:
+            for item in shortlist:
+                item["row"]["lab_note"] = "AI যাচাই হয়নি (লিমিট/ত্রুটি), তাই শুধু ল্যাবে"
+                item["row"]["reason"] += " | (AI যাচাই হয়নি)"
+                count("lab_ai_unavailable")
+            if not AI_REQUIRED:
+                for item in shortlist:
+                    if not any(t["direction"] != item["row"]["direction"] for t in open_trades):
+                        winner = item
+                        item["row"].update(
+                            track="MAIN", mode="starter_noai" if item["starter"] else "stats_noai",
+                            lab_note="AI যাচাই হয়নি (লিমিট/ত্রুটি), তাই AI ছাড়াই পাঠানো হলো",
+                        )
+                        count("main_without_ai")
+                        break
+
+    closed = []
+    for item in items:
+        row = item["row"]
+        row["reason"], row["lab_note"] = row["reason"][:400], (row.get("lab_note") or "")[:400]
+        if not await asyncio.to_thread(insert_signal, row):
+            count("skipped_duplicate_open_signal")
+            continue
+        results[item["index"]] = row["track"]
+    if winner and results[winner["index"]] == "MAIN":
+        now = int(time.time())
+        for trade in close:
+            await asyncio.to_thread(
+                db_exec, "UPDATE ai_signals SET desk_closed_at=:t, desk_exit_price=:p WHERE id=:id",
+                {"t": now, "p": winner["row"]["entry"], "id": trade["id"]},
+            )
+            closed.append(trade)
+            count("closed_by_ai")
+        asyncio.create_task(notify.notify_decision(winner["row"], closed))
+    return results
 
 
 async def load_bt(tf=None):
@@ -670,7 +748,6 @@ async def run_cycle(auto=False, light=False):
         tf_name = TF_LABEL.get(primary, primary)
 
         rule = rules_signal(m, primary_base)
-        STATE["reviews_used"] = 0
         gemini, gemini_error = None, None
         if light:
             context = await analyst.build_context(m, h1, atr, now, force=False, technical=None)
@@ -746,6 +823,7 @@ async def run_cycle(auto=False, light=False):
                 )[0],
             }))
 
+        own_rows = []
         if gemini and gemini["direction"] in ("BUY", "SELL") and gemini["confidence"] >= 60 and base_atr:
             sl, tp = build_levels(gemini["direction"], base_price, base_atr)
             gemini_row = {
@@ -754,18 +832,7 @@ async def run_cycle(auto=False, light=False):
                 "confidence": gemini["confidence"], "reason": gemini["summary"][:400],
             }
             gemini_row.update(await live_estimate("GEMINI_V1"))
-            if STARTER_MODE:  # the AI's own call: cannot be backtested, so it goes out in starter mode
-                gemini_row.update(
-                    track="MAIN", mode="gemini", ai_verdict="APPROVE", ai_confidence=gemini["confidence"],
-                    ai_reason=gemini["summary"][:260], lab_note="Gemini AI-র নিজস্ব সিগন্যাল (ব্যাকটেস্ট করা যায় না)",
-                    session_text=((context or {}).get("session") or {}).get("text"),
-                )
-            else:
-                gemini_row["track"] = "LAB"
-                gemini_row["lab_note"] = "Gemini-র নিজস্ব সিগন্যাল ব্যাকটেস্ট করা যায় না, তাই শুধু ল্যাবে"
-            if await asyncio.to_thread(insert_signal, gemini_row) and gemini_row["track"] == "MAIN":
-                created.append("GEMINI_V1")
-                asyncio.create_task(notify.notify_new(gemini_row))
+            own_rows.append(gemini_row)
 
         for tf in LIVE_TFS:
             base = candles.get(tf)
@@ -810,8 +877,8 @@ async def run_cycle(auto=False, light=False):
                 logger.exception("Classic strategies failed")
 
         pool.sort(key=lambda entry: entry[0], reverse=True)
-        for _, row in pool:
-            outcome = await publish(row, context, diag)
+        batch = [*own_rows, *(row for _, row in pool)]
+        for row, outcome in zip(batch, await publish_batch(batch, context, diag) if batch else []):
             if outcome == "MAIN":
                 created.append(f"{row['strategy']}@{row['timeframe']}")
             elif outcome == "LAB":

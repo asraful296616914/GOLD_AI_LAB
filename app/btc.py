@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from app.database import engine
-from app import backtest, notify, filters
+from app import backtest, notify, filters, desk
 
 logger = logging.getLogger("gold-ai-lab.btc")
 router = APIRouter()
@@ -25,7 +25,6 @@ BT_HOURS = max(1.0, float(os.getenv("BTC_BACKTEST_HOURS", "6")))
 SCAN_SECONDS = max(60, int(float(os.getenv("BTC_SCAN_MINUTES", "1")) * 60))
 EXPIRE_SECONDS = int(float(os.getenv("BTC_EXPIRE_HOURS", "3")) * 3600)
 MIN_GAP = int(float(os.getenv("BTC_MIN_GAP_MINUTES", "30")) * 60)   # no new BTC signal for this long after one
-MAX_PER_SCAN = int(os.getenv("BTC_MAX_PER_SCAN", "2"))
 BT_MIN = float(os.getenv("BTC_BACKTEST_MIN", "40"))               # unapproved strategies need backtest win% above this
 STALE_SECONDS = 2 * 3600
 AUTO = os.getenv("BTC_AUTO", "1") == "1"
@@ -39,6 +38,9 @@ DDL = [
     "take_profit DOUBLE PRECISION NOT NULL, rr DOUBLE PRECISION, confidence INTEGER DEFAULT 0, reason TEXT, "
     "status TEXT NOT NULL DEFAULT 'OPEN', closed_at BIGINT, bt_win DOUBLE PRECISION, bt_trades INTEGER, "
     "vetted BOOLEAN DEFAULT FALSE, note TEXT, telegram_sent BOOLEAN DEFAULT FALSE)",
+    "ALTER TABLE btc_signals ADD COLUMN IF NOT EXISTS ai_verdict TEXT",
+    "ALTER TABLE btc_signals ADD COLUMN IF NOT EXISTS desk_closed_at BIGINT",
+    "ALTER TABLE btc_signals ADD COLUMN IF NOT EXISTS desk_exit_price DOUBLE PRECISION",
 ]
 
 STATE = {"status": "idle", "progress": 0, "tf": None, "started_at": None, "finished_at": None, "error": None}
@@ -211,7 +213,7 @@ def open_exists(strategy, direction, tf_label, since):
 
 
 def last_signal_time():
-    rows = db_rows("SELECT COALESCE(MAX(created_at), 0) AS last FROM btc_signals")
+    rows = db_rows("SELECT COALESCE(MAX(created_at), 0) AS last FROM btc_signals WHERE telegram_sent = TRUE")
     return int(rows[0]["last"]) if rows else 0
 
 
@@ -241,6 +243,12 @@ def format_new(row):
     if row.get("bt_win") is not None:
         lines.append(f"📊 ব্যাকটেস্ট: জয় <b>{row['bt_win']}%</b> ({row.get('bt_trades') or 0} ট্রেড) · "
                      + ("অনুমোদিত কৌশল" if row.get("vetted") else "অনুমোদন পায়নি, সাবধান"))
+    if row.get("desk_verdict"):
+        lines.append("🧠 AI রায়: <b>" + _esc(row["desk_verdict"]) + "</b>")
+    if row.get("desk_comparison"):
+        lines.append("⚖️ " + _esc(row["desk_comparison"]))
+    if row.get("ai_reason"):
+        lines.append("🤖 AI: " + _esc(row["ai_reason"][:260]))
     lines.append("⏱ ক্রিপ্টো ২৪/৭ চলে, ঝুঁকি বেশি। শিক্ষামূলক বিশ্লেষণ, বিনিয়োগ পরামর্শ নয়")
     return "\n".join(line for line in lines if line)
 
@@ -306,9 +314,86 @@ async def resolve_open(m):
                 {"s": outcome, "t": now, "id": signal["id"]},
             )
             done += 1
-            if signal.get("telegram_sent"):
+            if signal.get("telegram_sent") and not signal.get("desk_closed_at"):
                 await tg(format_result(signal, outcome), "result")
     return done
+
+
+def open_sent_trades(now):
+    return db_rows(
+        "SELECT * FROM btc_signals WHERE telegram_sent = TRUE AND status = 'OPEN' AND desk_closed_at IS NULL "
+        "AND created_at > :since ORDER BY id",
+        {"since": now - EXPIRE_SECONDS},
+    )
+
+
+async def publish_batch(rows):
+    """AI reviews all new BTC signals together; at most one goes to Telegram. Every row is saved for the record.
+    Returns (created names, telegram sent count)."""
+    async with desk.LOCKS["btc"]:
+        sg, now = _sg(), int(time.time())
+        fresh, seen = [], set()
+        for row in rows:
+            key = (row["strategy"], row["direction"], row["timeframe"])
+            if key in seen or await asyncio.to_thread(open_exists, *key, now - EXPIRE_SECONDS):
+                continue
+            seen.add(key)
+            rec = sg.lab_record(await asyncio.to_thread(lab_rows, row["strategy"], row["timeframe"]))
+            fresh.append({**row, "bt_accuracy": row.get("bt_win"), "live_accuracy": rec["accuracy"],
+                          "live_sample": rec["n"], "live_avg_r": rec["avg_r"]})
+        open_trades = await asyncio.to_thread(open_sent_trades, now)
+        last_at = await asyncio.to_thread(last_signal_time)
+        if MIN_GAP and last_at and now - last_at < MIN_GAP:
+            # inside the gap only signals against an open trade are looked at, so the AI can still switch sides
+            fresh = [r for r in fresh if any(t["direction"] != r["direction"] for t in open_trades)]
+        if not fresh:
+            return [], 0
+
+        candidates = [fresh[n] for n in desk.shortlist(fresh, lambda r: r.get("bt_accuracy") or 0)]
+        open_trades = desk.still_running(open_trades, candidates[0]["entry"])
+        technical = await desk.technical_snapshot(_m(), SYMBOL)
+        decision = await desk.decide("Bitcoin (BTC/USD)", candidates, open_trades, technical=technical, now=now)
+
+        for row in fresh:
+            row.update(ai_verdict=None, note="AI যাচাই হয়নি" if decision is None else "AI রিভিউয়ের তালিকায় জায়গা হয়নি")
+        winner, close = None, []
+        if decision:
+            for n, (row, review) in enumerate(zip(candidates, decision["reviews"])):
+                label = desk.VERDICT_TEXT[review["verdict"]]
+                row.update(ai_verdict="REJECT" if review["verdict"] == "NO" else "APPROVE",
+                           note=f"AI: {label}. {decision['held']} {review['reason']}"[:400])
+                if n == decision["pick"]:
+                    winner, close = row, decision["close"]
+                    row.update(desk_verdict=label, desk_note=decision["note"], ai_reason=review["reason"],
+                               desk_comparison=desk.comparison_line(candidates, n))
+        elif not sg.AI_REQUIRED:
+            winner = next((r for r in candidates
+                           if not any(t["direction"] != r["direction"] for t in open_trades)), None)
+
+        created, sent = [], 0
+        for row in fresh:
+            if not await asyncio.to_thread(insert_signal, row):
+                continue
+            created.append(f"{row['strategy']}@{row['timeframe']}")
+            await asyncio.to_thread(
+                db_exec, "UPDATE btc_signals SET ai_verdict = :v WHERE created_at = :t AND strategy = :s AND timeframe = :tf",
+                {"v": row["ai_verdict"], "t": row["created_at"], "s": row["strategy"], "tf": row["timeframe"]},
+            )
+        if winner and TG_NEW:
+            for trade in close:
+                if await tg("₿ " + notify.format_close(trade, winner), "new"):
+                    await asyncio.to_thread(
+                        db_exec, "UPDATE btc_signals SET desk_closed_at = :t, desk_exit_price = :p WHERE id = :id",
+                        {"t": now, "p": winner["entry"], "id": trade["id"]},
+                    )
+            if await tg(format_new(winner), "new"):
+                sent = 1
+                await asyncio.to_thread(
+                    db_exec,
+                    "UPDATE btc_signals SET telegram_sent = TRUE WHERE created_at = :t AND strategy = :s AND timeframe = :tf",
+                    {"t": winner["created_at"], "s": winner["strategy"], "tf": winner["timeframe"]},
+                )
+        return created, sent
 
 
 async def scan_once():
@@ -363,22 +448,8 @@ async def scan_once():
                     }))
             pool.sort(key=lambda p: p[:3], reverse=True)
             created, sent = [], 0
-            last_at = await asyncio.to_thread(last_signal_time)
-            for _, _, _, row in pool:
-                if len(created) >= MAX_PER_SCAN or (MIN_GAP and last_at and now - last_at < MIN_GAP):
-                    break
-                if await asyncio.to_thread(open_exists, row["strategy"], row["direction"], row["timeframe"], now - EXPIRE_SECONDS):
-                    continue
-                if not await asyncio.to_thread(insert_signal, row):
-                    continue
-                created.append(f"{row['strategy']}@{row['timeframe']}")
-                last_at = now
-                if TG_NEW and await tg(format_new(row), "new"):
-                    sent += 1
-                    await asyncio.to_thread(
-                        db_exec, "UPDATE btc_signals SET telegram_sent = TRUE WHERE created_at = :t AND strategy = :s AND timeframe = :tf",
-                        {"t": now, "s": row["strategy"], "tf": row["timeframe"]},
-                    )
+            if pool:
+                created, sent = await publish_batch([p[3] for p in pool])
             SCAN["last_result"] = {"status": "ok", "created": created, "telegram_sent": sent, **diag}
             SCAN["last_error"] = None
         except Exception as error:

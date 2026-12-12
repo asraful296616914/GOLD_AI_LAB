@@ -14,7 +14,6 @@ BRIEF_TTL = 90 * 60
 MANUAL_BRIEF_TTL = 10 * 60
 BLACKOUT_BEFORE = 20 * 60
 BLACKOUT_AFTER = 30 * 60
-MAX_REVIEWS_PER_CYCLE = int(os.getenv("MAX_REVIEWS_PER_CYCLE", "8"))
 STATE = {"brief": None, "brief_at": 0, "brief_error": None, "context": None, "reviews_ready": False, "restored": False}
 
 DDL_REVIEWS = (
@@ -418,60 +417,3 @@ async def recent_reviews(limit=15):
         await asyncio.to_thread(sg.db_exec, DDL_REVIEWS)
         STATE["reviews_ready"] = True
     return await asyncio.to_thread(sg.db_rows, "SELECT * FROM ai_reviews ORDER BY id DESC LIMIT :limit", {"limit": limit})
-
-
-async def review(row, context):
-    from app import signals as sg
-
-    used = sg.STATE.get("reviews_used", 0)
-    if used >= MAX_REVIEWS_PER_CYCLE:
-        return {"verdict": "SKIP", "confidence": 0, "reason": "এই রানে যাচাইয়ের সীমা শেষ"}
-    sg.STATE["reviews_used"] = used + 1
-
-    risk = abs(row["entry"] - row["stop_loss"])
-    signal = {
-        "strategy": row["strategy"], "direction": row["direction"], "entry": round(row["entry"], 2),
-        "stop_loss": round(row["stop_loss"], 2), "take_profit": round(row["take_profit"], 2),
-        "reward_to_risk": round(abs(row["take_profit"] - row["entry"]) / risk, 2) if risk else None,
-        "why": row.get("reason", "")[:200],
-        "backtest_record": row.get("accuracy_note"),
-        "live_lab_record": row.get("live_note"),
-    }
-    brief = context.get("brief")
-    data = {
-        "signal": signal, "session": context["session"], "technical": context.get("technical"),
-        "news_and_calendar": brief_for_prompt(brief) if brief else "unavailable",
-    }
-    prompt = (
-        "You are a senior gold (XAU/USD) trader doing the FINAL CHECK on an automated trade signal, thinking like a "
-        "careful human analyst. Weigh: (1) the trading session and how gold usually behaves in it (Asian = quiet range, "
-        "London open = expansion, London/NY overlap = most active, late NY = thin); (2) the multi-timeframe technical "
-        "picture; (3) the news and economic calendar (mention an imminent high-impact event as a risk, but do not reject only "
-        "because of news; reject if the signal clearly fights a strong macro bias); (4) whether the reward-to-risk and "
-        "stop placement are realistic; (5) the strategy's backtest and live lab track record. APPROVE only when you "
-        "believe this trade has a realistic chance to reach its take-profit before its stop-loss. "
-        "Use ONLY the data provided; do not invent prices or news. Return ONLY JSON: "
-        '{"verdict": "APPROVE|REJECT|WAIT", "confidence": 0-100, "reason_bn": "2 short sentences in Bengali"}. '
-        "Prefer REJECT or WAIT when evidence is mixed. Educational analysis, not financial advice.\n\nDATA:\n"
-        + json.dumps(data, ensure_ascii=False)
-    )
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
-    }
-    result, error = await gemini_post(body, role="review")
-    if not result:
-        return None
-    parsed = parse_json(result["text"])
-    if not parsed:
-        return None
-    verdict = str(parsed.get("verdict", "WAIT")).upper()
-    if verdict not in ("APPROVE", "REJECT", "WAIT"):
-        verdict = "WAIT"
-    try:
-        confidence = max(0, min(100, int(parsed.get("confidence", 0))))
-    except (TypeError, ValueError):
-        confidence = 0
-    reason = str(parsed.get("reason_bn", ""))[:300]
-    await log_review(row, verdict, confidence, reason)
-    return {"verdict": verdict, "confidence": confidence, "reason": reason}
