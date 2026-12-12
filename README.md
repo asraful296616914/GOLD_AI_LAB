@@ -20,7 +20,7 @@ close message is sent followed by the new signal. Binary signals are not part of
 
 `SEND_ALL` (default 1): weak-record signals are reviewed too and sent with the AI verdict on YES / MEDIUM, or when there is no AI answer; a NO is never sent, one per
 scan. `SEND_ALL=0` restores the strict rules above.
-In both modes: at least `MIN_AGREE` (default 2) strategies must agree within 15 minutes, one signal per 30 minutes,
+Every matched signal is reviewed by the AI. To be sent, in both modes: at least `MIN_AGREE` (default 2) strategies must agree within 15 minutes, one signal per 30 minutes,
 and no signal opposite to the latest running trade unless the AI says to close it.
 
 Optional env: `AI_REQUIRED` (default 1: no AI, no Telegram), `DESK_MIN_SWITCH_MINUTES` (default 5),

@@ -492,11 +492,12 @@ async def _publish_batch(rows, context, diag):
             count("skipped_daily_limit_or_gap")
         items.append(item)
 
-    eligible = [i for i in items if i["eligible"]]
+    # every matched signal goes to the AI; "eligible" only decides which of them may be sent
     winner, close = None, []
-    if eligible:
-        picked = desk.shortlist([i["row"] for i in eligible], lambda r: r.get("bt_accuracy") or 0)
-        shortlist = [eligible[n] for n in picked]
+    if items:
+        sendable = {id(i["row"]) for i in items if i["eligible"]}
+        picked = desk.shortlist([i["row"] for i in items], lambda r: (id(r) in sendable, r.get("bt_accuracy") or 0))
+        shortlist = [items[n] for n in picked]
         candidates = [i["row"] for i in shortlist]
         now = int(time.time())
         open_trades = desk.still_running(await asyncio.to_thread(open_main_trades, now), candidates[0]["entry"])
@@ -508,10 +509,9 @@ async def _publish_batch(rows, context, diag):
 
         if decision:
             comparison = ""
-            pick = decision["pick"]
-            if pick is None and SEND_ALL:
-                pick = desk.fallback_pick(decision["reviews"])
-            if pick is not None and desk.flips(open_trades, candidates[pick], decision["close"]):
+            allowed = [n for n, item in enumerate(shortlist) if item["eligible"]]
+            pick, to_close = desk.choose(decision, candidates, allowed, SEND_ALL)
+            if pick is not None and desk.flips(open_trades, candidates[pick], to_close):
                 pick = None
             if pick is not None:
                 comparison = desk.comparison_line(candidates, pick)
@@ -521,7 +521,7 @@ async def _publish_batch(rows, context, diag):
                 row["ai_verdict"] = "REJECT" if review["verdict"] == "NO" else "APPROVE"
                 row["reason"] += f" | AI ({label}): {review['reason']}"
                 if n == pick:
-                    winner, close = item, decision["close"]
+                    winner, close = item, to_close
                     row.update(
                         track="MAIN", confidence=review["confidence"], ai_confidence=review["confidence"],
                         ai_reason=review["reason"], desk_verdict=label, desk_note=decision["held"] or decision["note"],
@@ -531,6 +531,8 @@ async def _publish_batch(rows, context, diag):
                     count("promoted_to_main")
                 else:
                     why = decision["held"] or ("" if review["verdict"] == "NO" else "AI অন্যটা বেছেছে বা কিছুই বাছেনি")
+                    if not item["eligible"]:
+                        why = row["lab_note"] + " ·"
                     row["lab_note"] = f"AI: {label}. {why} {review['reason']}".strip()
                     count("lab_ai_not_approved")
         else:
@@ -540,7 +542,7 @@ async def _publish_batch(rows, context, diag):
                 count("lab_ai_unavailable")
             if SEND_ALL or not AI_REQUIRED:
                 for item in shortlist:
-                    if not desk.flips(open_trades, item["row"]):
+                    if item["eligible"] and not desk.flips(open_trades, item["row"]):
                         winner = item
                         item["row"].update(
                             track="MAIN", mode="starter_noai" if item["starter"] else "stats_noai",

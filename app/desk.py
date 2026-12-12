@@ -14,7 +14,7 @@ from app import analyst
 
 logger = logging.getLogger("gold-ai-lab.desk")
 
-MAX_CANDIDATES = max(2, int(os.getenv("DESK_MAX_CANDIDATES", "8")))
+MAX_CANDIDATES = 20      # every matched signal of a scan goes to the AI (one call)
 # an open trade is not flipped again before this many minutes (stops BUY -> SELL -> BUY ping-pong)
 MIN_SWITCH_SECONDS = int(float(os.getenv("DESK_MIN_SWITCH_MINUTES", "5")) * 60)
 
@@ -195,6 +195,19 @@ def flips(open_trades, row, close=()):
         return False
     last = open_trades[-1]
     return last["direction"] != row["direction"] and last not in close
+
+
+def choose(decision, candidates, allowed, send_all):
+    """Which reviewed candidate may be sent: (index or None, trades to close). `allowed` = indexes that pass the rules."""
+    ai_pick = decision["pick"]
+    pick = ai_pick if ai_pick in allowed else None
+    if pick is None and send_all and allowed:
+        best = fallback_pick([decision["reviews"][n] for n in allowed])
+        pick = None if best is None else allowed[best]
+    if pick is None:
+        return None, []
+    same = ai_pick is not None and candidates[ai_pick]["direction"] == candidates[pick]["direction"]
+    return pick, decision["close"] if same else []
 
 
 def fallback_pick(reviews):

@@ -358,45 +358,46 @@ async def publish_batch(rows):
             if not row.get("eligible", True):
                 row["note"] = "শুধু লগ: ব্যাকটেস্ট/লাইভ রেকর্ড যথেষ্ট ভালো নয়"
                 row["weak_note"] = "ব্যাকটেস্ট/লাইভ রেকর্ড দুর্বল"
-        review = [r for r in fresh if sg.SEND_ALL or r.get("eligible", True)]
+        # every matched signal goes to the AI; "block" only decides whether it may be sent
         side = desk.agreed_side([*rows, *await asyncio.to_thread(recent_signals, now)])
-        for row in review:
-            if row["direction"] != side:
-                row["note"] = "শুধু লগ: যথেষ্ট স্ট্র্যাটেজি একমত নয়"
-        review = [r for r in review if r["direction"] == side]
         open_trades = await asyncio.to_thread(open_sent_trades, now)
         last_at = await asyncio.to_thread(last_signal_time)
-        if MIN_GAP and last_at and now - last_at < MIN_GAP:
-            # one signal per gap, in either direction
-            for row in review:
-                row["note"] = "শুধু লগ: আগের সিগন্যালের বিরতির মধ্যে"
-            review = []
+        in_gap = bool(MIN_GAP and last_at and now - last_at < MIN_GAP)
+        for row in fresh:
+            if not (sg.SEND_ALL or row.get("eligible", True)):
+                row["block"] = row["note"]
+            elif row["direction"] != side:
+                row["block"] = "শুধু লগ: যথেষ্ট স্ট্র্যাটেজি একমত নয়"
+            elif in_gap:
+                row["block"] = "শুধু লগ: আগের সিগন্যালের বিরতির মধ্যে"
+            else:
+                row["block"] = ""
+        review = fresh
 
         candidates, decision = [], None
         if review:
-            candidates = [review[n] for n in desk.shortlist(review, lambda r: r.get("bt_accuracy") or 0)]
+            candidates = [review[n] for n in desk.shortlist(review, lambda r: (not r["block"], r.get("bt_accuracy") or 0))]
             open_trades = desk.still_running(open_trades, candidates[0]["entry"])
             technical = await desk.technical_snapshot(_m(), SYMBOL)
             decision = await desk.decide("Bitcoin (BTC/USD)", candidates, open_trades, technical=technical, now=now)
             for row in review:
-                row["note"] = "AI যাচাই হয়নি" if decision is None else "AI রিভিউয়ের তালিকায় জায়গা হয়নি"
+                row["note"] = row["block"] or ("AI যাচাই হয়নি" if decision is None else "AI রিভিউয়ের তালিকায় জায়গা হয়নি")
         winner, close = None, []
         if decision:
-            pick = decision["pick"]
-            if pick is None and sg.SEND_ALL:
-                pick = desk.fallback_pick(decision["reviews"])
-            if pick is not None and desk.flips(open_trades, candidates[pick], decision["close"]):
+            allowed = [n for n, row in enumerate(candidates) if not row["block"]]
+            pick, to_close = desk.choose(decision, candidates, allowed, sg.SEND_ALL)
+            if pick is not None and desk.flips(open_trades, candidates[pick], to_close):
                 pick = None
             for n, (row, review) in enumerate(zip(candidates, decision["reviews"])):
                 label = desk.VERDICT_TEXT[review["verdict"]]
                 row.update(ai_verdict="REJECT" if review["verdict"] == "NO" else "APPROVE",
-                           note=f"AI: {label}. {decision['held']} {review['reason']}"[:400])
+                           note=f"AI: {label}. {row['block']} {decision['held']} {review['reason']}"[:400])
                 if n == pick:
-                    winner, close = row, decision["close"]
+                    winner, close = row, to_close
                     row.update(desk_verdict=label, desk_note=decision["held"] or decision["note"], ai_reason=review["reason"],
                                desk_comparison=desk.comparison_line(candidates, n))
         elif sg.SEND_ALL or not sg.AI_REQUIRED:
-            winner = next((r for r in candidates if not desk.flips(open_trades, r)), None)
+            winner = next((r for r in candidates if not r["block"] and not desk.flips(open_trades, r)), None)
 
         created, sent = [], 0
         for row in fresh:
