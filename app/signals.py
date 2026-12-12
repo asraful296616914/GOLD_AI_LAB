@@ -68,6 +68,9 @@ STARTER_MODE = os.getenv("STARTER_MODE", "1") == "1"
 # AI_REQUIRED (default 1): never send a signal when the AI could not review it (e.g. all Gemini keys are rate-limited).
 # Set AI_REQUIRED=0 to send without AI in that case (never against an open trade).
 AI_REQUIRED = os.getenv("AI_REQUIRED", "1") == "1"
+# SEND_ALL (default 1): every new signal is sent, whatever the AI says (YES / MEDIUM / NO, or no answer).
+# The verdict is only a label on the message. One signal per scan. Set SEND_ALL=0 for the old strict rules.
+SEND_ALL = os.getenv("SEND_ALL", "1") == "1"
 TRACKS = ("MAIN", "LAB", "ALL")
 
 STATE = {"last_run": None, "last_error": None, "market_closed": False}
@@ -466,7 +469,9 @@ async def _publish_batch(rows, context, diag):
         row = {**row, "live_accuracy": rec["accuracy"], "live_sample": rec["n"], "live_avg_r": rec["avg_r"],
                "live_note": live_note, "reason": note, "track": "LAB", "ai_verdict": None,
                "session_text": session_text, "risk_event": event["name"] if event else None}
-        item = {"index": index, "row": row, "eligible": not problems or starter, "starter": starter, "own_ai": own_ai}
+        item = {"index": index, "row": row, "eligible": SEND_ALL or not problems or starter, "starter": starter, "own_ai": own_ai}
+        if problems and not starter:
+            row["weak_note"] = "; ".join(problems)
         if not item["eligible"]:
             row["lab_note"] = "ল্যাবে আছে: " + "; ".join(problems)
             count("lab_not_qualified")
@@ -493,18 +498,21 @@ async def _publish_batch(rows, context, diag):
 
         if decision:
             comparison = ""
-            if decision["pick"] is not None:
-                comparison = desk.comparison_line(candidates, decision["pick"])
+            pick = decision["pick"]
+            if pick is None and SEND_ALL:
+                pick = desk.fallback_pick(decision["reviews"])
+            if pick is not None:
+                comparison = desk.comparison_line(candidates, pick)
             for n, (item, review) in enumerate(zip(shortlist, decision["reviews"])):
                 row = item["row"]
                 label = desk.VERDICT_TEXT[review["verdict"]]
                 row["ai_verdict"] = "REJECT" if review["verdict"] == "NO" else "APPROVE"
                 row["reason"] += f" | AI ({label}): {review['reason']}"
-                if n == decision["pick"]:
+                if n == pick:
                     winner, close = item, decision["close"]
                     row.update(
                         track="MAIN", confidence=review["confidence"], ai_confidence=review["confidence"],
-                        ai_reason=review["reason"], desk_verdict=label, desk_note=decision["note"],
+                        ai_reason=review["reason"], desk_verdict=label, desk_note=decision["held"] or decision["note"],
                         desk_comparison=comparison, lab_note=f"AI বেছে নিয়েছে ({label}) → মূল তালিকা",
                         mode="gemini" if item["own_ai"] else ("starter" if item["starter"] else "ai"),
                     )
@@ -518,9 +526,9 @@ async def _publish_batch(rows, context, diag):
                 item["row"]["lab_note"] = "AI যাচাই হয়নি (লিমিট/ত্রুটি), তাই শুধু ল্যাবে"
                 item["row"]["reason"] += " | (AI যাচাই হয়নি)"
                 count("lab_ai_unavailable")
-            if not AI_REQUIRED:
+            if SEND_ALL or not AI_REQUIRED:
                 for item in shortlist:
-                    if not any(t["direction"] != item["row"]["direction"] for t in open_trades):
+                    if SEND_ALL or not any(t["direction"] != item["row"]["direction"] for t in open_trades):
                         winner = item
                         item["row"].update(
                             track="MAIN", mode="starter_noai" if item["starter"] else "stats_noai",
@@ -994,7 +1002,7 @@ async def ai_lab_strategies():
     return {
         "thresholds": {"live_min": LAB_LIVE_MIN, "backtest_min": LAB_BACKTEST_MIN,
                        "min_trades": LAB_MIN_TRADES, "window": LAB_WINDOW,
-                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED},
+                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED, "send_all": SEND_ALL},
         "strategies": out, "ai_effect": effect,
     }
 
@@ -1012,7 +1020,7 @@ def ai_status():
         "strict_gate": STRICT_GATE,
         "lab": {"live_min": LAB_LIVE_MIN, "backtest_min": LAB_BACKTEST_MIN,
                 "min_trades": LAB_MIN_TRADES, "window": LAB_WINDOW,
-                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED},
+                       "starter_mode": STARTER_MODE, "ai_required": AI_REQUIRED, "send_all": SEND_ALL},
         "backtest_auto_hours": backtest.AUTO_HOURS if backtest.AUTO else None,
         "approved": {
             TF_LABEL.get(tf, tf): sorted(entry[1]["approved"])

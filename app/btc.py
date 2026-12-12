@@ -245,8 +245,14 @@ def format_new(row):
                      + ("অনুমোদিত কৌশল" if row.get("vetted") else "অনুমোদন পায়নি, সাবধান"))
     if row.get("desk_verdict"):
         lines.append("🧠 AI রায়: <b>" + _esc(row["desk_verdict"]) + "</b>")
+    if not row.get("desk_verdict"):
+        lines.append("🤖 AI যাচাই হয়নি (Gemini লিমিট/ত্রুটি)")
+    if row.get("weak_note"):
+        lines.append("⚠️ দুর্বল কৌশল: " + _esc(row["weak_note"]))
     if row.get("desk_comparison"):
         lines.append("⚖️ " + _esc(row["desk_comparison"]))
+    if row.get("desk_note"):
+        lines.append(_esc(row["desk_note"]))
     if row.get("ai_reason"):
         lines.append("🤖 AI: " + _esc(row["ai_reason"][:260]))
     lines.append("⏱ ক্রিপ্টো ২৪/৭ চলে, ঝুঁকি বেশি। শিক্ষামূলক বিশ্লেষণ, বিনিয়োগ পরামর্শ নয়")
@@ -345,7 +351,8 @@ async def publish_batch(rows):
             row.update(ai_verdict=None, note="")
             if not row.get("eligible", True):
                 row["note"] = "শুধু লগ: ব্যাকটেস্ট/লাইভ রেকর্ড যথেষ্ট ভালো নয়"
-        review = [r for r in fresh if r.get("eligible", True)]
+                row["weak_note"] = "ব্যাকটেস্ট/লাইভ রেকর্ড দুর্বল"
+        review = [r for r in fresh if sg.SEND_ALL or r.get("eligible", True)]
         open_trades = await asyncio.to_thread(open_sent_trades, now)
         last_at = await asyncio.to_thread(last_signal_time)
         if MIN_GAP and last_at and now - last_at < MIN_GAP:
@@ -366,17 +373,20 @@ async def publish_batch(rows):
                 row["note"] = "AI যাচাই হয়নি" if decision is None else "AI রিভিউয়ের তালিকায় জায়গা হয়নি"
         winner, close = None, []
         if decision:
+            pick = decision["pick"]
+            if pick is None and sg.SEND_ALL:
+                pick = desk.fallback_pick(decision["reviews"])
             for n, (row, review) in enumerate(zip(candidates, decision["reviews"])):
                 label = desk.VERDICT_TEXT[review["verdict"]]
                 row.update(ai_verdict="REJECT" if review["verdict"] == "NO" else "APPROVE",
                            note=f"AI: {label}. {decision['held']} {review['reason']}"[:400])
-                if n == decision["pick"]:
+                if n == pick:
                     winner, close = row, decision["close"]
-                    row.update(desk_verdict=label, desk_note=decision["note"], ai_reason=review["reason"],
+                    row.update(desk_verdict=label, desk_note=decision["held"] or decision["note"], ai_reason=review["reason"],
                                desk_comparison=desk.comparison_line(candidates, n))
-        elif not sg.AI_REQUIRED:
+        elif sg.SEND_ALL or not sg.AI_REQUIRED:
             winner = next((r for r in candidates
-                           if not any(t["direction"] != r["direction"] for t in open_trades)), None)
+                           if sg.SEND_ALL or not any(t["direction"] != r["direction"] for t in open_trades)), None)
 
         created, sent = [], 0
         for row in fresh:

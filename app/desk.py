@@ -173,6 +173,12 @@ async def decide(asset, candidates, open_trades, context=None, technical=None, n
     return decision
 
 
+def fallback_pick(reviews):
+    """SEND_ALL mode, AI picked nothing: best verdict first (YES > MEDIUM > NO), then the existing ranking."""
+    rank = {"YES": 0, "MEDIUM": 1, "NO": 2}
+    return min(range(len(reviews)), key=lambda i: (rank[reviews[i]["verdict"]], i))
+
+
 def comparison_line(candidates, pick):
     """Short text for Telegram when BUY and SELL competed."""
     sides = {}

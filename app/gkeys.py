@@ -122,6 +122,9 @@ def _bad_key(response):
     return response.status_code == 400 and "API_KEY_INVALID" in response.text
 
 
+MAX_SERVER_ERRORS = 8      # stop after this many 5xx / timeouts in one call
+
+
 async def generate(body, models, url_template, timeout=60, role="main"):
     """Call Gemini with automatic key rotation.
 
@@ -144,6 +147,7 @@ async def generate(body, models, url_template, timeout=60, role="main"):
 
     last_error = "কোনো Gemini মডেল পাওয়া যায়নি"
     notes = []
+    server_errors = 0
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             for slot, key in pool:
@@ -151,11 +155,27 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                 limited = False
                 daily_hit, other_429 = False, False
                 for model in models:
-                    response = await client.post(url_template.format(model=model), headers=headers, json=body)
+                    try:
+                        response = await client.post(url_template.format(model=model), headers=headers, json=body)
+                    except httpx.HTTPError as error:
+                        server_errors += 1
+                        last_error = f"{model}: সংযোগ/টাইমআউট ({type(error).__name__})"
+                        notes.append(last_error)
+                        if server_errors >= MAX_SERVER_ERRORS:
+                            break
+                        continue
                     record(slot, response.status_code)
                     if response.status_code == 404:
                         last_error = f"{model}: মডেল নেই (404)"
                         notes.append(last_error)
+                        continue
+                    if response.status_code >= 500:
+                        # Google-side overload (503 etc.): try the next model / key instead of giving up
+                        server_errors += 1
+                        last_error = f"{model}: Gemini ব্যস্ত ({response.status_code})"
+                        notes.append(last_error)
+                        if server_errors >= MAX_SERVER_ERRORS:
+                            break
                         continue
                     if response.status_code == 429:
                         limited = True
@@ -182,6 +202,8 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                 if limited:
                     _cooldown(slot, _until_reset() if (daily_hit and not other_429) else COOLDOWN)
                     logger.warning("Gemini key %s limit reached, switching to next key", slot)
+                if server_errors >= MAX_SERVER_ERRORS:
+                    break
         return None, None, "; ".join(dict.fromkeys(notes)) or last_error
     except Exception as error:
         logger.exception("Gemini call failed")

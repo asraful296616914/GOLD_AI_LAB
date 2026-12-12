@@ -123,6 +123,13 @@ def format_new(row):
         "gemini": "🤖 Gemini AI সিগন্যাল",
     }
     title = titles.get(row.get("mode"), "✅ AI-অনুমোদিত সিগন্যাল")
+    verdict = str(row.get("desk_verdict") or "")
+    if "মিডিয়াম" in verdict:
+        title = "⚠️ সিগন্যাল (AI: মিডিয়াম রিস্ক)"
+    elif verdict.startswith("❌"):
+        title = "❌ সিগন্যাল (AI বলছে: না)"
+    elif row.get("mode") in ("starter_noai", "stats_noai"):
+        title = "📢 সিগন্যাল (AI যাচাই ছাড়া)"
     lines = [
         f"{icon} <b>{title}: {_esc(row['direction'])}</b> (XAU/USD · {_esc(row.get('timeframe', ''))})",
         f"কৌশল: <b>{_esc(row['strategy'])}</b>",
@@ -147,8 +154,10 @@ def format_new(row):
         lines.append("🧠 AI রায়: <b>" + _esc(row["desk_verdict"]) + "</b>")
     if row.get("desk_comparison"):
         lines.append("⚖️ " + _esc(row["desk_comparison"]))
-        if row.get("desk_note"):
-            lines.append(_esc(row["desk_note"]))
+    if row.get("desk_note"):
+        lines.append(_esc(row["desk_note"]))
+    if row.get("weak_note"):
+        lines.append("⚠️ দুর্বল কৌশল: " + _esc(row["weak_note"]))
     if row.get("ai_reason"):
         lines.append("🤖 AI: " + _esc(str(row["ai_reason"])[:260]))
     elif row.get("mode") in ("starter_noai", "stats_noai"):
