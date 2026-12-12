@@ -1,27 +1,43 @@
 <!doctype html>
-<html lang="bn"><meta charset="utf-8">
+<html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pre-News Signal (Demo)</title>
-<style>:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;max-width:600px;margin:auto;padding:16px}
-article{border:1px solid #8886;border-radius:10px;padding:12px;margin:10px 0}</style>
-<p><a href="/">← মেইন পেজ</a></p>
-<h1>নিউজ সিগন্যাল (ডেমো)</h1>
-<p>AI-এর অনুমান, আর্থিক পরামর্শ নয়।</p>
-<div id="out">লোড হচ্ছে…</div>
+<title>GOLD AI LAB | News Prediction</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>main{max-width:700px;margin:auto;padding:20px}h1{color:var(--gold);margin:14px 0}h2{margin:22px 0 8px;font-size:18px}
+a{color:var(--gold)}article{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin:10px 0;line-height:1.6}
+small{color:var(--muted)}.up{color:var(--green)}.down{color:var(--red)}</style></head>
+<body><main>
+<a href="/">← মেইন পেজ</a>
+<h1>⚡ নিউজ প্রেডিকশন</h1>
+<h2>সামনের নিউজ</h2><div id="next"><article>লোড হচ্ছে…</article></div>
+<h2>আমাদের প্রেডিকশন</h2><div id="sig"></div>
+<h2>আগের নিউজের ফলাফল</h2>
+<article><b>CPI · ১০ ডিসেম্বর</b><br>বার্ষিক ৩.৭% (প্রত্যাশা ৩.৭%), Core ২.৯% (প্রত্যাশা ২.৯%)।<br><small>প্রত্যাশার সাথে মিলেছে, বড় চমক ছিল না।</small></article>
+<article><b>NFP · ৪ ডিসেম্বর</b><br>-৬ হাজার (প্রত্যাশা +৯০ হাজার)। গোল্ড <span class="up">⬆ আপ</span><br><small>চাকরির দুর্বল খবরে ডলার চাপে পড়ে, গোল্ড বাড়ে।</small></article>
+<article><b>PPI · ১৩ নভেম্বর</b><br>মাসিক ০.৩% (প্রত্যাশা ০.৪%)। গোল্ড <span class="up">⬆ সামান্য আপ</span><br><small>প্রত্যাশার চেয়ে নরম ছিল।</small></article>
+<article><b>CPI · নভেম্বর</b><br>Core মাসিক ০.৩% (প্রত্যাশা ০.২%)। গোল্ড <span class="down">⬇ প্রায় ১% ডাউন</span><br><small>মূল্যস্ফীতি বেশি আসায় সুদ বাড়ার আশঙ্কা।</small></article>
+<article><b>NFP · ৬ নভেম্বর</b><br>১৬৫ হাজার (প্রত্যাশা প্রায় ৬০ হাজার)। গোল্ড <span class="down">⬇ প্রায় ১.২% ডাউন</span><br><small>শক্তিশালী চাকরির খবরে গোল্ড পড়ে।</small></article>
+<small>পুরনো এই ফলাফলগুলোতে আমাদের আগাম প্রেডিকশন ছিল না। প্রেডিকশন AI-এর অনুমান, আর্থিক পরামর্শ নয়।</small>
+</main>
 <script>
-const out=document.getElementById('out');
-const add=(tag,text,to=out)=>{const e=document.createElement(tag);e.textContent=text;to.append(e);return e};
+const $=id=>document.getElementById(id);
+const add=(box,tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;box.append(e);return e};
 const when=t=>new Date(t*1000).toLocaleString('bn-BD');
 async function load(){
   try{
-    const d=await (await fetch('/api/ai/prenews')).json();
-    out.textContent='';
-    add('h3',d.total?`Win rate: ${Math.round(d.wins/d.total*100)}% (${d.wins}/${d.total})`:'এখনো কোনো ফলাফল নেই');
-    d.next.forEach(n=>add('p',`আসছে: ${n.title} (${when(n.time)})`));
-    d.signals.forEach(s=>{const a=add('article','');
-      add('strong',`${s.direction} · ${s.confidence}% · ${s.result||'অপেক্ষায়'}`,a);
-      add('p',`${s.title} (${when(s.time)})`,a);add('p',s.reason,a)});
-  }catch(e){out.textContent='ডেটা আনা যায়নি'}
+    const r=await fetch('/api/ai/prenews'); if(!r.ok) throw 0;
+    const d=await r.json(), n=$('next'), s=$('sig'); n.textContent=''; s.textContent='';
+    const done=new Set(d.signals.map(x=>x.time));
+    d.next.forEach(x=>{const a=add(n,'article','');add(a,'b',x.title);add(a,'p',when(x.time));
+      add(a,'small',done.has(x.time)?'✅ প্রেডিকশন প্রকাশ হয়েছে':'⏳ প্রেডিকশন চলছে — নিউজের ৩০-৬০ মিনিট আগে প্রকাশ হবে')});
+    if(!d.next.length) add(n,'article','ক্যালেন্ডারে এখন CPI/PPI/NFP নেই। পরের PPI: ১৫ ডিসেম্বর, সন্ধ্যা ৭:৩০ (বাংলাদেশ সময়)।');
+    if(d.total) add(s,'p',`Win rate: ${Math.round(d.wins/d.total*100)}% (${d.wins}/${d.total})`);
+    d.signals.forEach(x=>{const a=add(s,'article','');
+      add(a,'b',`গোল্ড ${x.direction==='UP'?'⬆ আপ':x.direction==='DOWN'?'⬇ ডাউন':'⏸ No Trade'} · ${x.confidence}%`,x.direction==='UP'?'up':x.direction==='DOWN'?'down':'');
+      add(a,'p',`${x.title} (${when(x.time)})`);add(a,'p',x.reason);add(a,'small',`ফলাফল: ${x.result||'অপেক্ষায়'}`)});
+    if(!d.signals.length) add(s,'article','প্রথম প্রেডিকশন পরের নিউজের আগে আসবে।');
+  }catch(e){$('next').textContent='ডেটা আনা যায়নি'}
 }
+if(Date.now()>Date.parse('2026-12-15T13:30:00Z')) setTimeout(()=>{document.querySelectorAll('#next article').forEach(a=>{if(a.textContent.includes('পরের PPI')) a.textContent='ক্যালেন্ডারে এখন CPI/PPI/NFP নেই।'})},2000);
 load();setInterval(load,60000);
-</script></html>
+</script></body></html>
