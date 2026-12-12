@@ -174,7 +174,7 @@ async def decide(asset, candidates, open_trades, context=None, technical=None, n
 
 
 # A signal is sent only when this many different strategies point the same way within one M15 candle.
-MIN_AGREE = max(1, int(os.getenv("MIN_AGREE", "2")))
+MIN_AGREE = max(1, int(os.getenv("MIN_AGREE", "1")))
 AGREE_WINDOW = 15 * 60
 
 
@@ -187,6 +187,11 @@ def agreed_side(rows):
     if buy == sell or max(buy, sell) < MIN_AGREE:
         return None
     return "BUY" if buy > sell else "SELL"
+
+
+def agrees(direction, rows):
+    """MIN_AGREE=1: one strategy is enough and the AI chooses between BUY and SELL."""
+    return MIN_AGREE <= 1 or direction == agreed_side(rows)
 
 
 def flips(open_trades, row, close=()):

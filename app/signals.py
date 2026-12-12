@@ -40,7 +40,7 @@ AI_INTERVAL_MIN = max(5, int(os.getenv("AI_INTERVAL_MINUTES", "5")))
 MANUAL_GAP_SECONDS = 120
 EXPIRE_SECONDS = 3 * 3600
 MAX_DAILY_SIGNALS = int(os.getenv("MAX_DAILY_SIGNALS", "0"))
-MIN_GAP_SECONDS = int(os.getenv("MIN_SIGNAL_GAP_MINUTES", "30")) * 60
+MIN_GAP_SECONDS = int(os.getenv("MIN_SIGNAL_GAP_MINUTES", "5")) * 60
 MARKET_STALE_SECONDS = 4 * 3600
 SL_ATR = 1.5
 STRICT_GATE = os.getenv("STRICT_GATE", "0") == "1"
@@ -448,7 +448,7 @@ async def _publish_batch(rows, context, diag):
         ))
 
     seen, items = set(), []
-    side = desk.agreed_side([*rows, *await asyncio.to_thread(recent_signals, int(time.time()))])
+    votes = [*rows, *await asyncio.to_thread(recent_signals, int(time.time()))]
     for index, row in enumerate(rows):
         key = (row["strategy"], row["direction"], row.get("timeframe", ""))
         if key in seen or await asyncio.to_thread(signal_exists, row):
@@ -484,7 +484,7 @@ async def _publish_batch(rows, context, diag):
             count("lab_not_qualified")
         else:
             row["lab_note"] = "AI রিভিউয়ের তালিকায় জায়গা হয়নি"
-        if row["direction"] != side:
+        if not desk.agrees(row["direction"], votes):
             item["eligible"], row["lab_note"] = False, "শুধু লগ: যথেষ্ট স্ট্র্যাটেজি একমত নয়"
             count("skipped_no_agreement")
         if limited:

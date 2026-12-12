@@ -24,7 +24,7 @@ BT_DAYS = {"5": 30, "15": 90, "60": 180}
 BT_HOURS = max(1.0, float(os.getenv("BTC_BACKTEST_HOURS", "6")))
 SCAN_SECONDS = max(60, int(float(os.getenv("BTC_SCAN_MINUTES", "1")) * 60))
 EXPIRE_SECONDS = int(float(os.getenv("BTC_EXPIRE_HOURS", "3")) * 3600)
-MIN_GAP = int(float(os.getenv("BTC_MIN_GAP_MINUTES", "30")) * 60)   # no new BTC signal for this long after one
+MIN_GAP = int(float(os.getenv("BTC_MIN_GAP_MINUTES", "5")) * 60)   # no new BTC signal for this long after one
 BT_MIN = float(os.getenv("BTC_BACKTEST_MIN", "40"))               # unapproved strategies need backtest win% above this
 STALE_SECONDS = 2 * 3600
 AUTO = os.getenv("BTC_AUTO", "1") == "1"
@@ -359,14 +359,14 @@ async def publish_batch(rows):
                 row["note"] = "শুধু লগ: ব্যাকটেস্ট/লাইভ রেকর্ড যথেষ্ট ভালো নয়"
                 row["weak_note"] = "ব্যাকটেস্ট/লাইভ রেকর্ড দুর্বল"
         # every matched signal goes to the AI; "block" only decides whether it may be sent
-        side = desk.agreed_side([*rows, *await asyncio.to_thread(recent_signals, now)])
+        votes = [*rows, *await asyncio.to_thread(recent_signals, now)]
         open_trades = await asyncio.to_thread(open_sent_trades, now)
         last_at = await asyncio.to_thread(last_signal_time)
         in_gap = bool(MIN_GAP and last_at and now - last_at < MIN_GAP)
         for row in fresh:
             if not (sg.SEND_ALL or row.get("eligible", True)):
                 row["block"] = row["note"]
-            elif row["direction"] != side:
+            elif not desk.agrees(row["direction"], votes):
                 row["block"] = "শুধু লগ: যথেষ্ট স্ট্র্যাটেজি একমত নয়"
             elif in_gap:
                 row["block"] = "শুধু লগ: আগের সিগন্যালের বিরতির মধ্যে"
