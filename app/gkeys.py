@@ -4,9 +4,11 @@ import os
 import re
 import time
 import logging
+from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 
 logger = logging.getLogger("gold-ai-lab.gkeys")
 router = APIRouter()
@@ -81,6 +83,49 @@ def record(slot, status_code):
     USAGE[slot]["calls"] += 1
     USAGE[slot]["last_status"] = status_code
     USAGE[slot]["last_at"] = int(time.time())
+
+
+USAGE_DDL = (
+    "CREATE TABLE IF NOT EXISTS gemini_usage (day TEXT NOT NULL, slot INTEGER NOT NULL, "
+    "calls INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, "
+    "last_status INTEGER, last_at BIGINT, PRIMARY KEY (day, slot))"
+)
+
+
+def _quota_day():
+    """Google counts the daily quota by Pacific time."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+
+
+def _save_usage(slot, status_code):
+    """Keep today's counts in the database so a redeploy does not reset them. Never breaks an AI call."""
+    try:
+        from app import signals as sg
+
+        sg.db_exec(USAGE_DDL)
+        ok = 1 if status_code == 200 else 0
+        sg.db_exec(
+            "INSERT INTO gemini_usage (day, slot, calls, ok, failed, last_status, last_at) "
+            "VALUES (:day, :slot, 1, :ok, :failed, :status, :at) ON CONFLICT (day, slot) DO UPDATE SET "
+            "calls = gemini_usage.calls + 1, ok = gemini_usage.ok + excluded.ok, "
+            "failed = gemini_usage.failed + excluded.failed, last_status = excluded.last_status, "
+            "last_at = excluded.last_at",
+            {"day": _quota_day(), "slot": slot, "ok": ok, "failed": 1 - ok, "status": status_code,
+             "at": int(time.time())},
+        )
+    except Exception:
+        logger.warning("Could not save Gemini usage")
+
+
+def _usage_today():
+    from app import signals as sg
+
+    sg.db_exec(USAGE_DDL)
+    rows = sg.db_rows("SELECT * FROM gemini_usage WHERE day = :day", {"day": _quota_day()})
+    return {row["slot"]: row for row in rows}
 
 
 def _why(response):
@@ -165,6 +210,7 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                             break
                         continue
                     record(slot, response.status_code)
+                    await asyncio.to_thread(_save_usage, slot, response.status_code)
                     if response.status_code == 404:
                         last_error = f"{model}: মডেল নেই (404)"
                         notes.append(last_error)
@@ -298,3 +344,41 @@ async def news_key_clear(request: Request):
     _check_admin(payload)
     await _store("")
     return await news_key_status()
+
+
+# ---------------------------------------------------------------- admin panel
+ADMIN_PAGE = Path(__file__).resolve().parent.parent / "frontend" / "admin.html"
+
+
+@router.get("/admin", include_in_schema=False)
+def admin_page():
+    return FileResponse(ADMIN_PAGE, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/admin/gemini")
+async def admin_gemini(request: Request):
+    """How many Gemini keys are used today. Needs ADMIN_KEY; only the last 4 characters of a key are shown."""
+    _check_admin(await _payload(request))
+    used = await asyncio.to_thread(_usage_today)
+    now = time.time()
+    slots = list(_keys())
+    news_key = await load_news_key()
+    if news_key:
+        slots.append((NEWS_SLOT, news_key))
+    keys = []
+    for slot, key in slots:
+        row = used.get(slot) or {}
+        keys.append({
+            "slot": slot, "news": slot == NEWS_SLOT, "hint": key[-4:],
+            "active": slot == STATE["current"],
+            "calls": row.get("calls", 0), "ok": row.get("ok", 0), "failed": row.get("failed", 0),
+            "last_status": row.get("last_status"), "last_at": row.get("last_at"),
+            "paused_for_seconds": max(0, int(USAGE[slot]["cooldown_until"] - now)),
+        })
+    return {
+        "day": _quota_day(), "total": len(keys),
+        "used": sum(1 for k in keys if k["calls"]),
+        "paused": sum(1 for k in keys if k["paused_for_seconds"]),
+        "calls": sum(k["calls"] for k in keys), "ok": sum(k["ok"] for k in keys),
+        "failed": sum(k["failed"] for k in keys), "keys": keys,
+    }
