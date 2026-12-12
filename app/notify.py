@@ -60,8 +60,31 @@ async def save_settings(values):
     CACHE["data"] = None
 
 
+
+async def _push_fmt(fmt, *args):
+    """App push (Gold AI Signal) built from the same text as the Telegram message."""
+    try:
+        from app import push
+
+        if push.enabled():
+            await push.push_text(fmt(*args))
+    except Exception:
+        logger.warning("app push failed")
+
+
+async def _push_raw(text):
+    try:
+        from app import push
+
+        if push.enabled() and "সংযোগ ঠিক আছে" not in str(text):
+            await push.push_text(text)
+    except Exception:
+        logger.warning("app push failed")
+
+
 async def send(text, settings=None):
     cfg = settings or await load_settings()
+    await _push_raw(text)
     if not cfg["token"] or not cfg["chat_id"]:
         return False, "টোকেন বা চ্যাট আইডি দেওয়া নেই"
     try:
@@ -154,6 +177,7 @@ def format_result(signal, outcome):
 
 
 async def notify_new(row):
+    await _push_fmt(format_new, row)
     try:
         cfg = await load_settings()
         if cfg["enabled"] and cfg["notify_new"] and cfg["token"] and cfg["chat_id"]:
@@ -179,6 +203,9 @@ def format_close(trade, row):
 
 async def notify_decision(row, closed):
     """Close messages first, then the new signal, so they arrive in that order."""
+    for trade in closed:
+        await _push_fmt(format_close, trade, row)
+    await _push_fmt(format_new, row)
     try:
         cfg = await load_settings()
         if cfg["enabled"] and cfg["notify_new"] and cfg["token"] and cfg["chat_id"]:
@@ -190,6 +217,7 @@ async def notify_decision(row, closed):
 
 
 async def notify_result(signal, outcome):
+    await _push_fmt(format_result, signal, outcome)
     try:
         cfg = await load_settings()
         if cfg["enabled"] and cfg["notify_result"] and cfg["token"] and cfg["chat_id"]:

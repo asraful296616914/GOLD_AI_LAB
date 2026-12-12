@@ -1082,6 +1082,10 @@ def engine_page():
 from app import prenews  # noqa: E402
 
 app.include_router(prenews.router)
+
+from app import push as push_api  # noqa: E402
+
+app.include_router(push_api.router)
 PRENEWS_TASKS = []
 
 

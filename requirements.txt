@@ -7,3 +7,5 @@ httpx
 websockets>=14.0,<16.0
 pandas
 numpy
+google-auth
+requests
