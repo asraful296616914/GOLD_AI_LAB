@@ -1,13 +1,15 @@
 """Demo pre-news signal (CPI / PPI / NFP) for gold. A guess, not a proven edge."""
 import asyncio
+import html
 import json
 import logging
+import os
 import time
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
 
-from app import analyst, ffcal
+from app import analyst, ffcal, notify
 
 logger = logging.getLogger("gold-ai-lab.prenews")
 router = APIRouter()
@@ -70,6 +72,39 @@ async def score(sig):
         sig["result"] = "WIN" if (move > 0) == (sig["direction"] == "UP") and move != 0 else "LOSS"
 
 
+def message(sig, result=False):
+    """Telegram card (HTML parse mode)."""
+    side = {"UP": "🟢 <b>GOLD ⬆️ UP</b>", "DOWN": "🔴 <b>GOLD ⬇️ DOWN</b>"}.get(sig["direction"], "⚪ <b>NO TRADE</b>")
+    when = time.strftime("%d-%m-%Y · %I:%M %p", time.gmtime(sig["time"] + 6 * 3600))
+    lines = ["⚡ <b>GOLD AI LAB</b> | " + ("নিউজ রেজাল্ট" if result else "নিউজ সিগন্যাল"),
+             "━━━━━━━━━━━━━━",
+             f"📰 <b>{html.escape(sig['title'])}</b>", f"🕒 {when} (BD)", "", side]
+    if result:
+        badge = {"WIN": "✅ <b>WIN</b>", "LOSS": "❌ <b>LOSS</b>"}.get(sig["result"], "⏸ <b>SKIP</b>")
+        lines += [f"{badge}  |  ১৫ মিনিটে মুভ: <code>{sig['move']:+.2f}$</code>"]
+    else:
+        try:
+            pct = max(0, min(100, int(sig["confidence"])))
+        except (TypeError, ValueError):
+            pct = 0
+        filled = round(pct / 10)
+        lines += [f"📊 কনফিডেন্স: <code>{'▰' * filled}{'▱' * (10 - filled)}</code> {pct}%",
+                  "", f"<blockquote>{html.escape(sig['reason'])}</blockquote>",
+                  "<i>AI অনুমান · নিউজে ঝুঁকি বেশি</i>"]
+    domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
+    if domain:
+        lines += ["", f'🔗 <a href="https://{domain}/prenews">ড্যাশবোর্ডে দেখুন</a>']
+    return "\n".join(lines)
+
+
+async def push(sig, result=False):
+    cfg = await notify.load_settings()
+    if cfg.get("notify_result" if result else "notify_new", True):
+        ok, error = await notify.send(message(sig, result), cfg)
+        if not ok:
+            logger.warning("pre-news telegram failed: %s", error)
+
+
 async def tick():
     await ffcal.refresh()
     saved = await ffcal.kv_get(KEY) or []
@@ -81,9 +116,14 @@ async def tick():
             sig = await make_signal(ts, events)
             if sig and sig["locked_at"] <= ts - 1500:
                 saved.append(sig)
+                await ffcal.kv_set(KEY, saved[-200:])
+                await push(sig)
     for s in saved:
         if s["result"] is None and now > s["time"] + 1200:
             await score(s)
+            if s["result"]:
+                await ffcal.kv_set(KEY, saved[-200:])
+                await push(s, result=True)
     await ffcal.kv_set(KEY, saved[-200:])
 
 
