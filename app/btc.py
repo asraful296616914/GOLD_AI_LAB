@@ -341,21 +341,29 @@ async def publish_batch(rows):
             rec = sg.lab_record(await asyncio.to_thread(lab_rows, row["strategy"], row["timeframe"]))
             fresh.append({**row, "bt_accuracy": row.get("bt_win"), "live_accuracy": rec["accuracy"],
                           "live_sample": rec["n"], "live_avg_r": rec["avg_r"]})
+        for row in fresh:
+            row.update(ai_verdict=None, note="")
+            if not row.get("eligible", True):
+                row["note"] = "শুধু লগ: ব্যাকটেস্ট/লাইভ রেকর্ড যথেষ্ট ভালো নয়"
+        review = [r for r in fresh if r.get("eligible", True)]
         open_trades = await asyncio.to_thread(open_sent_trades, now)
         last_at = await asyncio.to_thread(last_signal_time)
         if MIN_GAP and last_at and now - last_at < MIN_GAP:
             # inside the gap only signals against an open trade are looked at, so the AI can still switch sides
-            fresh = [r for r in fresh if any(t["direction"] != r["direction"] for t in open_trades)]
-        if not fresh:
-            return [], 0
+            against = [r for r in review if any(t["direction"] != r["direction"] for t in open_trades)]
+            for row in review:
+                if row not in against:
+                    row["note"] = "শুধু লগ: আগের সিগন্যালের বিরতির মধ্যে"
+            review = against
 
-        candidates = [fresh[n] for n in desk.shortlist(fresh, lambda r: r.get("bt_accuracy") or 0)]
-        open_trades = desk.still_running(open_trades, candidates[0]["entry"])
-        technical = await desk.technical_snapshot(_m(), SYMBOL)
-        decision = await desk.decide("Bitcoin (BTC/USD)", candidates, open_trades, technical=technical, now=now)
-
-        for row in fresh:
-            row.update(ai_verdict=None, note="AI যাচাই হয়নি" if decision is None else "AI রিভিউয়ের তালিকায় জায়গা হয়নি")
+        candidates, decision = [], None
+        if review:
+            candidates = [review[n] for n in desk.shortlist(review, lambda r: r.get("bt_accuracy") or 0)]
+            open_trades = desk.still_running(open_trades, candidates[0]["entry"])
+            technical = await desk.technical_snapshot(_m(), SYMBOL)
+            decision = await desk.decide("Bitcoin (BTC/USD)", candidates, open_trades, technical=technical, now=now)
+            for row in review:
+                row["note"] = "AI যাচাই হয়নি" if decision is None else "AI রিভিউয়ের তালিকায় জায়গা হয়নি"
         winner, close = None, []
         if decision:
             for n, (row, review) in enumerate(zip(candidates, decision["reviews"])):
@@ -431,20 +439,19 @@ async def scan_once():
                     vetted = item is not None
                     item = item or raw
                     acc, trades = sg.backtest_accuracy(bt, item["strategy"], _rr(item))
-                    if not vetted and (acc is None or acc <= BT_MIN):
-                        diag["blocked"] += 1
-                        continue
+                    eligible = vetted or (acc is not None and acc > BT_MIN)
                     rec = sg.lab_record(await asyncio.to_thread(lab_rows, item["strategy"], label))
                     if rec["n"] >= sg.LAB_MIN_TRADES and sg.lab_problems(acc, rec):
-                        diag["blocked"] += 1       # enough live BTC trades and they are not good enough
-                        continue
+                        eligible = False           # enough live BTC trades and they are not good enough
+                    if not eligible:
+                        diag["blocked"] += 1       # still logged and tracked, never sent
                     expectancy = ((bt["approved"].get(item["strategy"]) or {}).get("expectancy_r")) or 0
                     pool.append((1 if vetted else 0, expectancy, acc or 0, {
                         "created_at": now, "strategy": item["strategy"], "timeframe": label, "direction": item["direction"],
                         "entry": item["entry"], "stop_loss": item["stop_loss"], "take_profit": item["take_profit"],
                         "rr": round(_rr(item), 2), "confidence": int(item.get("confidence") or 0),
                         "reason": str(item.get("reason", ""))[:400], "bt_win": acc, "bt_trades": trades,
-                        "vetted": vetted, "note": "",
+                        "vetted": vetted, "note": "", "eligible": eligible,
                     }))
             pool.sort(key=lambda p: p[:3], reverse=True)
             created, sent = [], 0
@@ -675,15 +682,23 @@ async def btc_smc_zones():
     return data
 
 
+def track_where(track):
+    """MAIN = sent to Telegram (the main page), LAB = logged only, ALL = every signal."""
+    return {"MAIN": " WHERE telegram_sent = TRUE", "LAB": " WHERE telegram_sent IS NOT TRUE", "ALL": ""}.get(
+        str(track).upper(), " WHERE telegram_sent = TRUE")
+
+
 @router.get("/api/btc/signals")
-async def btc_signals(limit: int = Query(60, ge=1, le=200)):
-    rows = await asyncio.to_thread(db_rows, "SELECT * FROM btc_signals ORDER BY id DESC LIMIT :n", {"n": limit})
+async def btc_signals(limit: int = Query(60, ge=1, le=200), track: str = Query("MAIN")):
+    rows = await asyncio.to_thread(
+        db_rows, f"SELECT * FROM btc_signals{track_where(track)} ORDER BY id DESC LIMIT :n", {"n": limit})
     return {"signals": rows}
 
 
 @router.get("/api/btc/stats")
-async def btc_stats():
-    rows = await asyncio.to_thread(db_rows, "SELECT status, rr, COUNT(*) AS n FROM btc_signals GROUP BY status, rr")
+async def btc_stats(track: str = Query("MAIN")):
+    rows = await asyncio.to_thread(
+        db_rows, f"SELECT status, rr, COUNT(*) AS n FROM btc_signals{track_where(track)} GROUP BY status, rr")
     total = {"WIN": 0, "LOSS": 0, "EXPIRED": 0, "OPEN": 0}
     net_r = 0.0
     for row in rows:

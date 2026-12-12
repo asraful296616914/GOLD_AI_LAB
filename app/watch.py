@@ -359,10 +359,11 @@ async def _emit_btc(m, sg, entries):
     for e in entries:
         item, label, acc = e["item"], e["label"], e["acc"]
         rec = sg.lab_record(await asyncio.to_thread(btc.lab_rows, item["strategy"], label))
-        if rec["n"] >= sg.LAB_MIN_TRADES and sg.lab_problems(acc, rec):
-            _event("btc", f"{item['strategy']} {label}: লাইভ ল্যাব রেকর্ড ভালো নয়, ব্লক")
-            continue
+        eligible = not (rec["n"] >= sg.LAB_MIN_TRADES and sg.lab_problems(acc, rec))
+        if not eligible:
+            _event("btc", f"{item['strategy']} {label}: লাইভ ল্যাব রেকর্ড ভালো নয়, শুধু লগ")
         rows.append({
+            "eligible": eligible,
             "created_at": now, "strategy": item["strategy"], "timeframe": label, "direction": item["direction"],
             "entry": item["entry"], "stop_loss": item["stop_loss"], "take_profit": item["take_profit"],
             "rr": round(e["rr"], 2), "confidence": int(item.get("confidence") or 0),

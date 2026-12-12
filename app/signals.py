@@ -444,9 +444,6 @@ async def _publish_batch(rows, context, diag):
         if key in seen or await asyncio.to_thread(signal_exists, row):
             count("skipped_duplicate_open_signal")
             continue
-        if limited:
-            count("skipped_daily_limit_or_gap")
-            continue
         seen.add(key)
 
         own_ai = row.get("strategy") == "GEMINI_V1"    # cannot be backtested
@@ -475,6 +472,9 @@ async def _publish_batch(rows, context, diag):
             count("lab_not_qualified")
         else:
             row["lab_note"] = "AI রিভিউয়ের তালিকায় জায়গা হয়নি"
+        if limited:
+            item["eligible"], row["lab_note"] = False, "শুধু লগ: দৈনিক সীমা/বিরতির মধ্যে"
+            count("skipped_daily_limit_or_gap")
         items.append(item)
 
     eligible = [i for i in items if i["eligible"]]
