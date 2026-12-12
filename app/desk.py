@@ -198,9 +198,10 @@ def flips(open_trades, row, close=()):
 
 
 def fallback_pick(reviews):
-    """SEND_ALL mode, AI picked nothing: best verdict first (YES > MEDIUM > NO), then the existing ranking."""
-    rank = {"YES": 0, "MEDIUM": 1, "NO": 2}
-    return min(range(len(reviews)), key=lambda i: (rank[reviews[i]["verdict"]], i))
+    """SEND_ALL mode, AI picked nothing: YES before MEDIUM, then the existing ranking. A NO is never sent."""
+    rank = {"YES": 0, "MEDIUM": 1}
+    allowed = [i for i, review in enumerate(reviews) if review["verdict"] in rank]
+    return min(allowed, key=lambda i: (rank[reviews[i]["verdict"]], i)) if allowed else None
 
 
 def comparison_line(candidates, pick):

@@ -18,7 +18,7 @@ Every gold and BTC signal is reviewed by the AI before Telegram: YES / MEDIUM ri
 scan are compared and at most one is sent. If the AI decides an open trade of the opposite side should be abandoned, a
 close message is sent followed by the new signal. Binary signals are not part of this yet.
 
-`SEND_ALL` (default 1): every new signal is sent with the AI verdict as a label (also NO, or no AI answer), one per
+`SEND_ALL` (default 1): weak-record signals are reviewed too and sent with the AI verdict on YES / MEDIUM, or when there is no AI answer; a NO is never sent, one per
 scan. `SEND_ALL=0` restores the strict rules above.
 In both modes: at least `MIN_AGREE` (default 2) strategies must agree within 15 minutes, one signal per 30 minutes,
 and no signal opposite to the latest running trade unless the AI says to close it.

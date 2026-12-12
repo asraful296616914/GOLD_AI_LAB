@@ -68,7 +68,7 @@ STARTER_MODE = os.getenv("STARTER_MODE", "1") == "1"
 # AI_REQUIRED (default 1): never send a signal when the AI could not review it (e.g. all Gemini keys are rate-limited).
 # Set AI_REQUIRED=0 to send without AI in that case (never against an open trade).
 AI_REQUIRED = os.getenv("AI_REQUIRED", "1") == "1"
-# SEND_ALL (default 1): every new signal is sent, whatever the AI says (YES / MEDIUM / NO, or no answer).
+# SEND_ALL (default 1): weak-record signals are reviewed too and sent on YES / MEDIUM (or no AI answer), never on NO.
 # The verdict is only a label on the message. One signal per scan. Set SEND_ALL=0 for the old strict rules.
 SEND_ALL = os.getenv("SEND_ALL", "1") == "1"
 TRACKS = ("MAIN", "LAB", "ALL")
