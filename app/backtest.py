@@ -40,6 +40,7 @@ STRATEGY_ORDER = [
     "ENGULFING", "STAR_REVERSAL", "HAMMER_STAR", "THREE_SOLDIERS", "PIERCING_CLOUD", "TWEEZER",
     "MARUBOZU_BREAK", "GAP_FILL", "GAP_GO",
     "SMC_STRUCTURE", "SMC_SWEEP", "SMC_OB", "SMC_FVG", "SMC_SD", "SMC_V1",
+    "ICT_BREAKER", "ICT_IFVG", "ICT_OTE",
 ]
 STATE = {"status": "idle", "progress": 0, "started_at": None, "error": None, "result": None}
 

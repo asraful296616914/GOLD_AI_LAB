@@ -3,6 +3,9 @@ MAX_AGE = 90
 RR = 2.0
 
 KIND_BN = {"OB": "অর্ডার ব্লক", "FVG": "FVG", "SD": "সাপ্লাই/ডিমান্ড"}
+ICT_KIND_BN = {"BRK": "ব্রেকার ব্লক", "IFVG": "ইনভার্স FVG", "OTE": "OTE (৬২-৭৯% রিট্রেস)"}
+ICT_STRATEGY = {"BRK": "ICT_BREAKER", "IFVG": "ICT_IFVG", "OTE": "ICT_OTE"}
+KILLZONES = ((7, 10), (12, 15))  # UTC ঘণ্টা: London, New York
 
 
 def dir_bn(direction):
@@ -132,6 +135,45 @@ def zone_retest(c, zone):
     return bar["high"] >= zone["bottom"] and bar["close"] <= zone["top"] and bar["close"] < bar["open"]
 
 
+def in_killzone(ts):
+    hour = (int(ts) // 3600) % 24
+    return any(a <= hour < b for a, b in KILLZONES)
+
+
+def flip_zone(c, zone, kind):
+    """ICT: ভেঙে যাওয়া OB -> Breaker, ভেঙে যাওয়া FVG -> Inverse FVG (দিক উল্টে যায়)।"""
+    for k in range(zone["from_index"] + 1, len(c)):
+        bar = c[k]
+        if zone["direction"] == 1 and bar["close"] < zone["bottom"]:
+            d = -1
+        elif zone["direction"] == -1 and bar["close"] > zone["top"]:
+            d = 1
+        else:
+            continue
+        return {"kind": kind, "direction": d, "top": zone["top"], "bottom": zone["bottom"],
+                "index": zone["index"], "time": zone["time"], "from_index": k}
+    return None
+
+
+def find_ote(c, highs, lows, trend):
+    """ICT Optimal Trade Entry: শেষ লেগের ৬২%-৭৯% রিট্রেসমেন্ট জোন।"""
+    if not highs or not lows or not trend:
+        return None
+    hi, lo = highs[-1], lows[-1]
+    top_p, bot_p = c[hi]["high"], c[lo]["low"]
+    rng = top_p - bot_p
+    if rng <= 0:
+        return None
+    if trend == 1 and lo < hi:
+        top, bottom, idx = top_p - 0.62 * rng, top_p - 0.79 * rng, hi
+    elif trend == -1 and hi < lo:
+        bottom, top, idx = bot_p + 0.62 * rng, bot_p + 0.79 * rng, lo
+    else:
+        return None
+    return {"kind": "OTE", "direction": trend, "top": top, "bottom": bottom,
+            "index": idx, "time": c[idx]["time"], "from_index": idx}
+
+
 def find_sweeps(c, highs, lows, k=K, lookback=20, max_age=60):
     n = len(c)
     out = []
@@ -228,8 +270,25 @@ def analyze(c, atr, h4=None):
 
     ctx = {"trend": trend, "h4_trend": h4_trend, "range": rng, "recent_sweeps": sweeps}
 
-    all_zones = find_order_blocks(c, events) + find_fvgs(c, atr) + find_supply_demand(c, atr)
+    ob_zones = find_order_blocks(c, events)
+    fvg_zones = find_fvgs(c, atr)
+    all_zones = ob_zones + fvg_zones + find_supply_demand(c, atr)
     zones = [z for z in all_zones if zone_alive(c, z)]
+
+    ict_all = []
+    for z in ob_zones:
+        flipped = flip_zone(c, z, "BRK")
+        if flipped:
+            ict_all.append(flipped)
+    for z in fvg_zones:
+        flipped = flip_zone(c, z, "IFVG")
+        if flipped:
+            ict_all.append(flipped)
+    ote = find_ote(c, highs, lows, trend)
+    if ote:
+        ict_all.append(ote)
+    ict_zones = [z for z in ict_all if zone_alive(c, z)]
+    killzone = in_killzone(c[-1]["time"])
     signals = []
 
     def add(strategy, direction, sl, reason):
@@ -265,6 +324,21 @@ def analyze(c, atr, h4=None):
         if sig:
             zone_hits[kind] = (d, sig)
 
+    for kind in ("BRK", "IFVG", "OTE"):
+        hits = [z for z in ict_zones if z["kind"] == kind and zone_retest(c, z)]
+        if not hits:
+            continue
+        z = max(hits, key=lambda item: item["index"])
+        d = z["direction"]
+        far = z["bottom"] if d == 1 else z["top"]
+        conf = confidence_score(d, ctx, 50) + (10 if killzone else 0)
+        kz_text = " + কিলজোন" if killzone else ""
+        sig = make_signal(ICT_STRATEGY[kind], d, price, far - d * 0.25 * atr, atr,
+                          f"ICT {ICT_KIND_BN[kind]} রিটেস্ট ({dir_bn(d)}), জোন {z['bottom']:.2f}-{z['top']:.2f}{kz_text}",
+                          conf)
+        if sig:
+            signals.append(sig)
+
     pos = rng["position"] if rng else None
     for kind in ("OB", "FVG"):
         if kind not in zone_hits:
@@ -281,13 +355,20 @@ def analyze(c, atr, h4=None):
             break
 
     zone_out = []
-    for kind in ("OB", "FVG", "SD"):
-        items = sorted((z for z in zones if z["kind"] == kind), key=lambda item: item["index"], reverse=True)[:3]
-        for z in items:
+
+    def push_zones(items, strategy, limit):
+        for z in sorted(items, key=lambda item: item["index"], reverse=True)[:limit]:
             zone_out.append({
-                "kind": z["kind"], "direction": "bull" if z["direction"] == 1 else "bear",
+                "strategy": strategy, "kind": z["kind"],
+                "direction": "bull" if z["direction"] == 1 else "bear",
                 "top": z["top"], "bottom": z["bottom"], "time": z["time"], "index": z["index"],
             })
+
+    for kind in ("OB", "FVG", "SD"):
+        push_zones([z for z in zones if z["kind"] == kind], "SMC", 3)
+    for kind in ("BRK", "IFVG"):
+        push_zones([z for z in ict_zones if z["kind"] == kind], "ICT", 3)
+    push_zones([z for z in ict_zones if z["kind"] == "OTE"], "ICT", 1)
 
     return {
         "signals": signals,
@@ -298,5 +379,6 @@ def analyze(c, atr, h4=None):
             "h1_trend": "bull" if trend == 1 else "bear" if trend == -1 else None,
             "h4_trend": "bull" if h4_trend == 1 else "bear" if h4_trend == -1 else None,
             "range": rng,
+            "killzone": killzone,
         },
     }

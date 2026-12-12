@@ -1334,21 +1334,6 @@ async function refreshPaperOverlay() {
 }
 
 function setupPaperOverlay() {
-    const container = document.getElementById("market-chart");
-    if (container && container.parentElement && !document.getElementById("paper-toggle")) {
-        const button = document.createElement("button");
-        button.id = "paper-toggle";
-        button.type = "button";
-        button.className = "research-refresh-btn";
-        button.style.margin = "0 0 8px";
-        button.textContent = "Paper trades: ON";
-        button.addEventListener("click", () => {
-            paperOverlayEnabled = !paperOverlayEnabled;
-            button.textContent = `Paper trades: ${paperOverlayEnabled ? "ON" : "OFF"}`;
-            refreshPaperOverlay();
-        });
-        container.parentElement.insertBefore(button, container);
-    }
     document.querySelectorAll(".timeframe-btn").forEach((button) => {
         button.addEventListener("click", () => setTimeout(refreshPaperOverlay, 2500));
     });
@@ -1391,93 +1376,17 @@ function clearSmcOverlay() {
 
 async function refreshSmcOverlay() {
     if (!candleSeries || !marketChart) return;
-    if (!smcOverlayEnabled) { clearSmcOverlay(); return; }
-
     try {
         const response = await fetch(`${AI_BASE}/api/ai/smc/zones`, { cache: "no-store" });
         if (!response.ok) return;
-        const data = await response.json();
-
-        clearSmcOverlay();
-
-        const step = Number(selectedResolution) * 60;
-        const align = (time) => time - (time % step);
-        const lastBar = currentBars.length ? currentBars[currentBars.length - 1].time : null;
-        if (lastBar === null) return;
-
-        const styles = {
-            OB: { bull: "#22c55e", bear: "#ef4444", style: 0, width: 2 },
-            FVG: { bull: "#38bdf8", bear: "#f97316", style: 2, width: 1 },
-            SD: { bull: "#a3e635", bear: "#e879f9", style: 3, width: 1 },
-        };
-
-        (data.zones || []).forEach((zone) => {
-            const look = styles[zone.kind] || styles.OB;
-            const color = zone.direction === "bull" ? look.bull : look.bear;
-            const start = zone.time;
-            const end = lastBar > start ? lastBar : start + step;
-            const label = `${zone.kind} ${zone.direction === "bull" ? "▲" : "▼"}`;
-
-            [[zone.top, true], [zone.bottom, false]].forEach(([price, labelled]) => {
-                const line = marketChart.addLineSeries({
-                    color,
-                    lineWidth: look.width,
-                    lineStyle: look.style,
-                    priceLineVisible: false,
-                    lastValueVisible: labelled,
-                    title: labelled ? label : "",
-                    crosshairMarkerVisible: false,
-                });
-                line.setData([
-                    { time: start, value: Number(price) },
-                    { time: end, value: Number(price) },
-                ]);
-                smcSeries.push(line);
-            });
-        });
-
-        (data.events || []).forEach((event) => {
-            smcMarkers.push({
-                time: align(event.time),
-                position: event.direction === 1 ? "belowBar" : "aboveBar",
-                color: event.direction === 1 ? "#38bdf8" : "#f97316",
-                shape: "square",
-                text: `${event.kind} ${event.direction === 1 ? "▲" : "▼"}`,
-            });
-        });
-
-        (data.sweeps || []).forEach((sweep) => {
-            smcMarkers.push({
-                time: align(sweep.time),
-                position: sweep.direction === 1 ? "belowBar" : "aboveBar",
-                color: "#facc15",
-                shape: "circle",
-                text: "SWEEP",
-            });
-        });
-
-        applyChartMarkers();
+        lastSmcData = await response.json();
+        renderSmcLayers();
     } catch (error) {
         console.warn("SMC overlay unavailable:", error);
     }
 }
 
 function setupSmcOverlay() {
-    const container = document.getElementById("market-chart");
-    if (container && container.parentElement && !document.getElementById("smc-toggle")) {
-        const button = document.createElement("button");
-        button.id = "smc-toggle";
-        button.type = "button";
-        button.className = "research-refresh-btn";
-        button.style.margin = "0 0 8px 8px";
-        button.textContent = "SMC zones: ON";
-        button.addEventListener("click", () => {
-            smcOverlayEnabled = !smcOverlayEnabled;
-            button.textContent = `SMC zones: ${smcOverlayEnabled ? "ON" : "OFF"}`;
-            refreshSmcOverlay();
-        });
-        container.parentElement.insertBefore(button, container);
-    }
     document.querySelectorAll(".timeframe-btn").forEach((button) => {
         button.addEventListener("click", () => setTimeout(refreshSmcOverlay, 2800));
     });
@@ -1489,6 +1398,254 @@ if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", setupSmcOverlay);
 } else {
     setupSmcOverlay();
+}
+
+
+// ==================================================
+// CHART LAYERS: toggle buttons + coloured zone boxes (SMC / ICT / FVG / OB / SD)
+// ==================================================
+
+const CHART_LAYER_KEY = "gold_chart_layers";
+const CHART_LAYERS = [
+    { key: "signals", label: "Signals", color: "#f5b942" },
+    { key: "smc", label: "SMC", color: "#22c55e" },
+    { key: "ict", label: "ICT", color: "#8b5cf6" },
+    { key: "fvg", label: "FVG", color: "#38bdf8" },
+    { key: "ob", label: "OB", color: "#ef4444" },
+    { key: "sd", label: "SD", color: "#e879f9" },
+];
+let chartLayers = { signals: true, smc: true, ict: true, fvg: true, ob: true, sd: true };
+try {
+    Object.assign(chartLayers, JSON.parse(localStorage.getItem(CHART_LAYER_KEY) || "{}"));
+} catch (error) { /* storage unavailable */ }
+
+let lastSmcData = null;
+let zonePrimitive = null;
+
+const ZONE_FAMILY = { OB: "ob", BRK: "ob", FVG: "fvg", IFVG: "fvg", SD: "sd" };
+const ZONE_NAME = { OB: "OB", FVG: "FVG", SD: "S/D", BRK: "Breaker", IFVG: "IFVG", OTE: "OTE" };
+const ZONE_COLORS = {
+    "SMC:OB": { bull: "#22c55e", bear: "#ef4444" },
+    "SMC:FVG": { bull: "#38bdf8", bear: "#f97316" },
+    "SMC:SD": { bull: "#a3e635", bear: "#e879f9" },
+    "ICT:BRK": { bull: "#8b5cf6", bear: "#f59e0b" },
+    "ICT:IFVG": { bull: "#14b8a6", bear: "#ec4899" },
+    "ICT:OTE": { bull: "#facc15", bear: "#facc15" },
+};
+
+function layerOn(key) {
+    return chartLayers[key] !== false;
+}
+
+function zoneVisible(zone) {
+    const strategy = String(zone.strategy || "SMC").toLowerCase();
+    if (!layerOn(strategy)) return false;
+    const family = ZONE_FAMILY[zone.kind];
+    return family ? layerOn(family) : true;
+}
+
+function zoneColor(zone) {
+    const look = ZONE_COLORS[`${zone.strategy || "SMC"}:${zone.kind}`] || ZONE_COLORS["SMC:OB"];
+    return zone.direction === "bull" ? look.bull : look.bear;
+}
+
+function zoneLabel(zone) {
+    const arrow = zone.direction === "bull" ? "▲" : "▼";
+    return `${zone.strategy || "SMC"} · ${ZONE_NAME[zone.kind] || zone.kind} ${arrow}`;
+}
+
+function hexToRgba(hex, alpha) {
+    const value = hex.replace("#", "");
+    const r = parseInt(value.slice(0, 2), 16);
+    const g = parseInt(value.slice(2, 4), 16);
+    const b = parseInt(value.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+class ZoneBoxesRenderer {
+    constructor(source) { this._source = source; }
+
+    draw(target) {
+        const source = this._source;
+        if (!source._chart || !source._series || !source._zones.length) return;
+        target.useMediaCoordinateSpace((scope) => {
+            const ctx = scope.context;
+            const width = scope.mediaSize.width;
+            const height = scope.mediaSize.height;
+            const timeScale = source._chart.timeScale();
+            const firstTime = currentBars.length ? currentBars[0].time : 0;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, 0, width, height);
+            ctx.clip();
+            ctx.font = "bold 11px sans-serif";
+            ctx.textBaseline = "top";
+
+            source._zones.forEach((zone) => {
+                const y1 = source._series.priceToCoordinate(zone.top);
+                const y2 = source._series.priceToCoordinate(zone.bottom);
+                if (y1 === null || y2 === null) return;
+                let x1 = timeScale.timeToCoordinate(zone.start);
+                if (x1 === null) {
+                    if (zone.start < firstTime) x1 = 0;
+                    else return;
+                }
+                const left = Math.max(0, x1);
+                const top = Math.min(y1, y2);
+                const boxHeight = Math.max(2, Math.abs(y2 - y1));
+                const boxWidth = width - left;
+                if (boxWidth <= 0) return;
+
+                ctx.fillStyle = hexToRgba(zone.color, 0.18);
+                ctx.fillRect(left, top, boxWidth, boxHeight);
+                ctx.strokeStyle = hexToRgba(zone.color, 0.85);
+                ctx.lineWidth = 1;
+                ctx.strokeRect(left + 0.5, top + 0.5, boxWidth - 1, boxHeight - 1);
+
+                ctx.fillStyle = zone.color;
+                const labelY = boxHeight >= 16 ? top + 3 : top - 13;
+                ctx.fillText(zone.label, left + 6, labelY);
+            });
+            ctx.restore();
+        });
+    }
+}
+
+class ZoneBoxesPaneView {
+    constructor(source) { this._renderer = new ZoneBoxesRenderer(source); }
+    zOrder() { return "bottom"; }
+    renderer() { return this._renderer; }
+}
+
+class ZoneBoxesPrimitive {
+    constructor() {
+        this._zones = [];
+        this._chart = null;
+        this._series = null;
+        this._requestUpdate = null;
+        this._views = [new ZoneBoxesPaneView(this)];
+    }
+    attached({ chart, series, requestUpdate }) {
+        this._chart = chart;
+        this._series = series;
+        this._requestUpdate = requestUpdate;
+    }
+    detached() {
+        this._chart = null;
+        this._series = null;
+        this._requestUpdate = null;
+    }
+    setZones(zones) {
+        this._zones = zones;
+        if (this._requestUpdate) this._requestUpdate();
+    }
+    updateAllViews() {}
+    paneViews() { return this._views; }
+}
+
+function ensureZonePrimitive() {
+    if (!candleSeries || typeof candleSeries.attachPrimitive !== "function") return null;
+    if (!zonePrimitive || zonePrimitive._series !== candleSeries) {
+        zonePrimitive = new ZoneBoxesPrimitive();
+        candleSeries.attachPrimitive(zonePrimitive);
+    }
+    return zonePrimitive;
+}
+
+function renderSmcLayers() {
+    if (!candleSeries || !marketChart) return;
+    const primitive = ensureZonePrimitive();
+    smcMarkers = [];
+    const data = lastSmcData;
+    if (!data || !currentBars.length) {
+        if (primitive) primitive.setZones([]);
+        applyChartMarkers();
+        return;
+    }
+
+    const step = Number(selectedResolution) * 60;
+    const align = (time) => time - (time % step);
+
+    if (primitive) {
+        primitive.setZones(
+            (data.zones || []).filter(zoneVisible).map((zone) => ({
+                ...zone,
+                start: align(zone.time),
+                color: zoneColor(zone),
+                label: zoneLabel(zone),
+            }))
+        );
+    }
+
+    if (layerOn("smc")) {
+        (data.events || []).forEach((event) => {
+            smcMarkers.push({
+                time: align(event.time),
+                position: event.direction === 1 ? "belowBar" : "aboveBar",
+                color: event.direction === 1 ? "#38bdf8" : "#f97316",
+                shape: "square",
+                text: `${event.kind} ${event.direction === 1 ? "▲" : "▼"}`,
+            });
+        });
+        (data.sweeps || []).forEach((sweep) => {
+            smcMarkers.push({
+                time: align(sweep.time),
+                position: sweep.direction === 1 ? "belowBar" : "aboveBar",
+                color: "#facc15",
+                shape: "circle",
+                text: "SWEEP",
+            });
+        });
+    }
+    applyChartMarkers();
+}
+
+function styleLayerButton(button, layer) {
+    const on = layerOn(layer.key);
+    button.textContent = `${on ? "●" : "○"} ${layer.label}`;
+    button.style.background = on ? hexToRgba(layer.color, 0.22) : "transparent";
+    button.style.borderColor = on ? layer.color : "#3b4252";
+    button.style.color = on ? "#ffffff" : "#8b93a7";
+    button.style.opacity = on ? "1" : "0.75";
+}
+
+function setupChartLayerBar() {
+    const container = document.getElementById("market-chart");
+    if (!container || !container.parentElement || document.getElementById("chart-layer-bar")) return;
+
+    paperOverlayEnabled = layerOn("signals");
+
+    const bar = document.createElement("div");
+    bar.id = "chart-layer-bar";
+    bar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px;";
+
+    CHART_LAYERS.forEach((layer) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.layer = layer.key;
+        button.style.cssText = "border:1px solid;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;";
+        styleLayerButton(button, layer);
+        button.addEventListener("click", () => {
+            chartLayers[layer.key] = !layerOn(layer.key);
+            try { localStorage.setItem(CHART_LAYER_KEY, JSON.stringify(chartLayers)); } catch (error) { /* ignore */ }
+            styleLayerButton(button, layer);
+            if (layer.key === "signals") {
+                paperOverlayEnabled = layerOn("signals");
+                refreshPaperOverlay();
+            } else {
+                renderSmcLayers();
+            }
+        });
+        bar.appendChild(button);
+    });
+    container.parentElement.insertBefore(bar, container);
+}
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", setupChartLayerBar);
+} else {
+    setupChartLayerBar();
 }
 
 
