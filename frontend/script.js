@@ -333,6 +333,7 @@ async function loadMarketHistory(connectStream = false) {
 
         candleSeries.setData(currentBars);
         oldestBarTime = currentBars[0].time;
+        renderSmcLayers();
 
         // A short first page does not prove history has ended.
         // We keep trying older pages until the provider returns no older candles.
@@ -454,6 +455,7 @@ async function loadOlderHistory() {
         isRestoringViewport = true;
         candleSeries.setData(currentBars);
         oldestBarTime = currentBars[0].time;
+        renderSmcLayers();
 
         if (previousRange) {
             marketChart.timeScale().setVisibleLogicalRange({
@@ -1112,8 +1114,9 @@ async function initializeDashboard() {
     setupMarketControls();
     setupResearchControls();
 
-    await checkHealth();
-    await loadDatabaseSummary();
+    // Do not make the chart wait for status panels.
+    checkHealth();
+    loadDatabaseSummary();
     await loadGoldSymbols();
 
     if ($("last-updated")) {
@@ -1390,7 +1393,12 @@ function setupSmcOverlay() {
     document.querySelectorAll(".timeframe-btn").forEach((button) => {
         button.addEventListener("click", () => setTimeout(refreshSmcOverlay, 2800));
     });
-    setTimeout(refreshSmcOverlay, 5000);
+    // Draw the zones as soon as the candles are on the chart.
+    const waitForChart = setInterval(() => {
+        if (!candleSeries || !currentBars.length) return;
+        clearInterval(waitForChart);
+        refreshSmcOverlay();
+    }, 300);
     setInterval(refreshSmcOverlay, 60000);
 }
 

@@ -1138,15 +1138,23 @@ async def ai_paper(track: str = Query("MAIN")):
     }
 
 
-SMC_CACHE = {"time": 0, "data": None}
+SMC_CACHE = {"time": 0, "data": None, "task": None}
 
 
 @router.get("/api/ai/smc/zones")
 async def ai_smc_zones():
-    now = time.time()
-    if SMC_CACHE["data"] and now - SMC_CACHE["time"] < 120:
-        return SMC_CACHE["data"]
+    if not SMC_CACHE["data"]:
+        return await build_smc_zones()
+    # Serve the saved result at once; rebuild in the background when it is old.
+    task = SMC_CACHE["task"]
+    if time.time() - SMC_CACHE["time"] >= 120 and (task is None or task.done()):
+        SMC_CACHE["task"] = asyncio.create_task(build_smc_zones())
+        SMC_CACHE["task"].add_done_callback(lambda t: t.cancelled() or t.exception())
+    return SMC_CACHE["data"]
 
+
+async def build_smc_zones():
+    now = time.time()
     from app import main as m
 
     symbol = m.GOLD_SYMBOL
