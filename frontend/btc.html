@@ -72,13 +72,13 @@ th{color:var(--muted);font-weight:600}
   </div>
   <div class="row" style="justify-content:space-between;margin-bottom:12px">
     <span class="muted">TIMEFRAME</span>
-    <button id="smcToggle" class="alt" type="button">SMC zones: ON</button>
     <div class="timeframe-buttons" id="tfButtons">
       <button class="timeframe-btn" data-tf="5">M5</button>
       <button class="timeframe-btn active" data-tf="15">M15</button>
       <button class="timeframe-btn" data-tf="60">H1</button>
     </div>
   </div>
+  <div id="layerBar" style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px"></div>
   <div id="market-chart" class="market-chart"><div class="chart-loading" id="chart-message">Loading market data...</div></div>
   <div class="legend">
     <span>⬆ BUY / ⬇ SELL সিগন্যাল</span><span style="color:var(--green)">● TP ✔</span><span style="color:var(--red)">● SL ✖</span>
@@ -157,42 +157,128 @@ const OUT = { WIN: ["#35d69a", "TP ✔"], LOSS: ["#ff6b75", "SL ✖"], EXPIRED: 
 const tfLabel = { "5": "M5", "15": "M15", "60": "H1" };
 
 let paMarks = [], signalMarks = [], smcMarks = [], smcLines = [], smcData = null, smcOn = true;
-const SMC_LOOK = {
-  OB: { bull: "#22c55e", bear: "#ef4444", style: 0, width: 2 },
-  FVG: { bull: "#38bdf8", bear: "#f97316", style: 2, width: 1 },
-  SD: { bull: "#a3e635", bear: "#e879f9", style: 3, width: 1 },
+const LAYER_KEY = "btc_chart_layers";
+const LAYERS = [
+  { key: "signals", label: "Signals", color: "#f5b942" },
+  { key: "smc", label: "SMC", color: "#22c55e" },
+  { key: "ict", label: "ICT", color: "#8b5cf6" },
+  { key: "fvg", label: "FVG", color: "#38bdf8" },
+  { key: "ob", label: "OB", color: "#ef4444" },
+  { key: "sd", label: "SD", color: "#e879f9" },
+];
+let layers = { signals: true, smc: true, ict: true, fvg: true, ob: true, sd: true };
+try { Object.assign(layers, JSON.parse(localStorage.getItem(LAYER_KEY) || "{}")); } catch (e) {}
+const layerOn = (k) => layers[k] !== false;
+const ZONE_FAMILY = { OB: "ob", BRK: "ob", FVG: "fvg", IFVG: "fvg", SD: "sd" };
+const ZONE_NAME = { OB: "OB", FVG: "FVG", SD: "S/D", BRK: "Breaker", IFVG: "IFVG", OTE: "OTE" };
+const ZONE_COLORS = {
+  "SMC:OB": { bull: "#22c55e", bear: "#ef4444" }, "SMC:FVG": { bull: "#38bdf8", bear: "#f97316" },
+  "SMC:SD": { bull: "#a3e635", bear: "#e879f9" }, "ICT:BRK": { bull: "#8b5cf6", bear: "#f59e0b" },
+  "ICT:IFVG": { bull: "#14b8a6", bear: "#ec4899" }, "ICT:OTE": { bull: "#facc15", bear: "#facc15" },
 };
-function applyMarkers() { series.setMarkers(signalMarks.concat(smcMarks, paMarks).sort((a, b) => a.time - b.time)); }
-function clearSmc() {
-  smcLines.forEach((l) => { try { chart.removeSeries(l); } catch (e) {} });
-  smcLines = []; smcMarks = [];
+const zoneStrategy = (z) => z.strategy || (["BRK", "IFVG", "OTE"].includes(z.kind) ? "ICT" : "SMC");
+function zoneVisible(z) {
+  if (!layerOn(zoneStrategy(z).toLowerCase())) return false;
+  const fam = ZONE_FAMILY[z.kind];
+  return fam ? layerOn(fam) : true;
 }
+function zoneColor(z) {
+  const look = ZONE_COLORS[zoneStrategy(z) + ":" + z.kind] || ZONE_COLORS["SMC:OB"];
+  return z.direction === "bull" ? look.bull : look.bear;
+}
+const zoneLabel = (z) => zoneStrategy(z) + " · " + (ZONE_NAME[z.kind] || z.kind) + (z.direction === "bull" ? " ▲" : " ▼");
+function rgba(hex, a) {
+  const v = hex.replace("#", "");
+  return "rgba(" + parseInt(v.slice(0, 2), 16) + "," + parseInt(v.slice(2, 4), 16) + "," + parseInt(v.slice(4, 6), 16) + "," + a + ")";
+}
+
+class ZoneRenderer {
+  constructor(src) { this.src = src; }
+  draw(target) {
+    const s = this.src;
+    if (!s.chart || !s.series || !s.zones.length) return;
+    target.useMediaCoordinateSpace((scope) => {
+      const ctx = scope.context, w = scope.mediaSize.width, h = scope.mediaSize.height, ts = s.chart.timeScale();
+      ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+      ctx.font = "bold 11px sans-serif"; ctx.textBaseline = "top";
+      s.zones.forEach((z) => {
+        const y1 = s.series.priceToCoordinate(z.top), y2 = s.series.priceToCoordinate(z.bottom), x1 = ts.timeToCoordinate(z.start);
+        if (y1 === null || y2 === null || x1 === null) return;
+        const left = Math.max(0, x1), top = Math.min(y1, y2), bh = Math.max(2, Math.abs(y2 - y1)), bw = w - left;
+        if (bw <= 0) return;
+        ctx.fillStyle = rgba(z.color, 0.18); ctx.fillRect(left, top, bw, bh);
+        ctx.strokeStyle = rgba(z.color, 0.85); ctx.lineWidth = 1; ctx.strokeRect(left + 0.5, top + 0.5, bw - 1, bh - 1);
+        ctx.fillStyle = z.color; ctx.fillText(z.label, left + 6, bh >= 16 ? top + 3 : top - 13);
+      });
+      ctx.restore();
+    });
+  }
+}
+class ZonePrimitive {
+  constructor() { this.zones = []; this.chart = null; this.series = null; this.req = null;
+    const r = new ZoneRenderer(this); this.views = [{ zOrder: () => "bottom", renderer: () => r }]; }
+  attached(p) { this.chart = p.chart; this.series = p.series; this.req = p.requestUpdate; }
+  detached() { this.chart = null; this.series = null; this.req = null; }
+  setZones(z) { this.zones = z; if (this.req) this.req(); }
+  updateAllViews() {}
+  paneViews() { return this.views; }
+}
+let zonePrim = null;
+function ensureZonePrim() {
+  if (!series || typeof series.attachPrimitive !== "function") return null;
+  if (!zonePrim || zonePrim.series !== series) { zonePrim = new ZonePrimitive(); series.attachPrimitive(zonePrim); }
+  return zonePrim;
+}
+
+function applyMarkers() { series.setMarkers(signalMarks.concat(smcMarks, paMarks).sort((a, b) => a.time - b.time)); }
+function clearSmc() { smcMarks = []; if (zonePrim) zonePrim.setZones([]); }
 function drawSmc() {
   if (!series) return;
-  clearSmc();
-  if (smcOn && smcData && bars.length && barsKey === curTf) {
+  const prim = ensureZonePrim();
+  smcMarks = [];
+  let zones = [];
+  if (smcData && bars.length && barsKey === curTf) {
     const step = Number(curTf) * 60, first = bars[0].time, last = bars[bars.length - 1].time;
     const barAt = (t) => { const a = Math.floor(t / step) * step; const b = bars.find((c) => c.time >= a); return b ? b.time : last; };
-    (smcData.zones || []).forEach((z) => {
-      const look = SMC_LOOK[z.kind] || SMC_LOOK.OB, start = barAt(Math.max(z.time, first));
-      [z.top, z.bottom].forEach((price, i) => {
-        const line = chart.addLineSeries({ color: look[z.direction], lineWidth: look.width, lineStyle: look.style,
-          priceLineVisible: false, lastValueVisible: i === 0, title: i === 0 ? z.kind + (z.direction === "bull" ? " ▲" : " ▼") : "",
-          crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
-        const points = [{ time: start + OFF, value: price }];
-        if (last > start) points.push({ time: last + OFF, value: price });
-        line.setData(points);
-        smcLines.push(line);
-      });
-    });
-    const mark = (e, color, shape, text) => {
-      if (e.time < first) return;
-      smcMarks.push({ time: barAt(e.time) + OFF, position: e.direction === 1 ? "belowBar" : "aboveBar", color, shape, text });
-    };
-    (smcData.events || []).forEach((e) => mark(e, e.direction === 1 ? "#38bdf8" : "#f97316", "square", e.kind + (e.direction === 1 ? " ▲" : " ▼")));
-    (smcData.sweeps || []).forEach((e) => mark(e, "#facc15", "circle", "SWEEP"));
+    zones = (smcData.zones || []).filter(zoneVisible).map((z) => ({
+      top: z.top, bottom: z.bottom, start: barAt(Math.max(z.time, first)) + OFF, color: zoneColor(z), label: zoneLabel(z),
+    }));
+    if (layerOn("smc")) {
+      const mark = (e, color, shape, text) => {
+        if (e.time < first) return;
+        smcMarks.push({ time: barAt(e.time) + OFF, position: e.direction === 1 ? "belowBar" : "aboveBar", color, shape, text });
+      };
+      (smcData.events || []).forEach((e) => mark(e, e.direction === 1 ? "#38bdf8" : "#f97316", "square", e.kind + (e.direction === 1 ? " ▲" : " ▼")));
+      (smcData.sweeps || []).forEach((e) => mark(e, "#facc15", "circle", "SWEEP"));
+    }
   }
+  if (prim) prim.setZones(zones);
   applyMarkers();
+}
+function buildLayerBar() {
+  const bar = $("layerBar");
+  if (!bar) return;
+  LAYERS.forEach((l) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.style.cssText = "border:1px solid;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;";
+    const paint = () => {
+      const on = layerOn(l.key);
+      btn.textContent = (on ? "● " : "○ ") + l.label;
+      btn.style.background = on ? rgba(l.color, 0.22) : "transparent";
+      btn.style.borderColor = on ? l.color : "#3b4252";
+      btn.style.color = on ? "#fff" : "#8b93a7";
+      btn.style.opacity = on ? "1" : "0.75";
+    };
+    paint();
+    btn.onclick = () => {
+      layers[l.key] = !layerOn(l.key);
+      try { localStorage.setItem(LAYER_KEY, JSON.stringify(layers)); } catch (e) {}
+      paint();
+      if (l.key === "signals") drawSignals(lastSigs); else drawSmc();
+    };
+    bar.appendChild(btn);
+  });
 }
 async function loadSmc() {
   try { smcData = await api("/api/btc/smc/zones"); drawSmc(); } catch (e) { console.warn("SMC overlay unavailable:", e); }
@@ -202,7 +288,7 @@ function drawSignals(list) {
   const step = Number(curTf) * 60, first = bars.length ? bars[0].time : 0, marks = [];
   priceLines.forEach((l) => { try { series.removePriceLine(l); } catch (e) {} });
   priceLines = [];
-  list.forEach((s) => {
+  (layerOn("signals") ? list : []).forEach((s) => {
     if (s.created_at < first) return;
     const up = s.direction === "BUY", col = (OUT[s.status] || OUT.OPEN)[0];
     marks.push({ time: Math.floor(s.created_at / step) * step + OFF, position: up ? "belowBar" : "aboveBar", shape: up ? "arrowUp" : "arrowDown", color: col,
@@ -361,11 +447,7 @@ document.querySelectorAll(".timeframe-btn").forEach((b) => {
     b.classList.add("active"); curTf = b.dataset.tf; loadChart(true);
   };
 });
-$("smcToggle").onclick = () => {
-  smcOn = !smcOn;
-  $("smcToggle").textContent = "SMC zones: " + (smcOn ? "ON" : "OFF");
-  drawSmc();
-};
+buildLayerBar();
 $("runBt").onclick = async () => {
   try { $("msg").textContent = ""; await post("/api/btc/backtest/run"); $("msg").textContent = "ব্যাকটেস্ট শুরু হয়েছে (কয়েক মিনিট লাগতে পারে)"; refresh(); }
   catch (e) { $("msg").textContent = e.message; }
