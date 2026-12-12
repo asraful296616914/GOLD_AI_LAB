@@ -12,3 +12,11 @@ More history: `POST /api/engine/backfill?chunks=20` (send `X-Admin-Key` if `ENGI
 Signals only - no order execution. Run a single web worker.
 
 Deploy: Railway start command comes from `Procfile`.
+
+## AI desk (`app/desk.py`)
+Every gold and BTC signal is reviewed by the AI before Telegram: YES / MEDIUM risk / NO. BUY and SELL signals of the same
+scan are compared and at most one is sent. If the AI decides an open trade of the opposite side should be abandoned, a
+close message is sent followed by the new signal. Binary signals are not part of this yet.
+
+Optional env: `AI_REQUIRED` (default 1: no AI, no Telegram), `DESK_MIN_SWITCH_MINUTES` (default 5),
+`DESK_MAX_CANDIDATES` (default 8).

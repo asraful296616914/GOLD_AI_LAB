@@ -120,6 +120,12 @@ def format_new(row):
         lines.append("🕒 " + _esc(row["session_text"]))
     if str(row.get("mode") or "").startswith("starter"):
         lines.append(f"⚠️ এই কৌশলের লাইভ ট্রেড এখনো {_esc(row.get('live_sample') or 0)}টি (১০টির কম), তাই ফলাফল অনিশ্চিত")
+    if row.get("desk_verdict"):
+        lines.append("🧠 AI রায়: <b>" + _esc(row["desk_verdict"]) + "</b>")
+    if row.get("desk_comparison"):
+        lines.append("⚖️ " + _esc(row["desk_comparison"]))
+        if row.get("desk_note"):
+            lines.append(_esc(row["desk_note"]))
     if row.get("ai_reason"):
         lines.append("🤖 AI: " + _esc(str(row["ai_reason"])[:260]))
     elif row.get("mode") in ("starter_noai", "stats_noai"):
@@ -154,6 +160,33 @@ async def notify_new(row):
             await send(format_new(row), cfg)
     except Exception:
         logger.warning("notify_new failed")
+
+
+def format_close(trade, row):
+    sign = 1 if trade["direction"] == "BUY" else -1
+    risk = abs(trade["entry"] - trade["stop_loss"])
+    r_text = f" ({sign * (row['entry'] - trade['entry']) / risk:+.1f}R)" if risk else ""
+    lines = [
+        f"🔄 <b>AI: আগের {_esc(trade['direction'])} ট্রেড এখন বন্ধ করুন</b>{r_text}",
+        f"{_esc(trade['strategy'])} · {_esc(trade.get('timeframe', ''))}",
+        f"এন্ট্রি <code>{trade['entry']:.2f}</code> → এখন প্রায় <code>{row['entry']:.2f}</code>",
+        f"কারণ: নতুন {_esc(row['direction'])} সিগন্যাল নিচে দেওয়া হলো",
+    ]
+    if row.get("desk_note"):
+        lines.append("🤖 " + _esc(row["desk_note"]))
+    return "\n".join(lines)
+
+
+async def notify_decision(row, closed):
+    """Close messages first, then the new signal, so they arrive in that order."""
+    try:
+        cfg = await load_settings()
+        if cfg["enabled"] and cfg["notify_new"] and cfg["token"] and cfg["chat_id"]:
+            for trade in closed:
+                await send(format_close(trade, row), cfg)
+            await send(format_new(row), cfg)
+    except Exception:
+        logger.warning("notify_decision failed")
 
 
 async def notify_result(signal, outcome):
