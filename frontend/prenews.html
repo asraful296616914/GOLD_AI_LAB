@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="bn"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pre-News Signal (Demo)</title>
+<style>:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;max-width:600px;margin:auto;padding:16px}
+article{border:1px solid #8886;border-radius:10px;padding:12px;margin:10px 0}</style>
+<p><a href="/">← মেইন পেজ</a></p>
+<h1>নিউজ সিগন্যাল (ডেমো)</h1>
+<p>AI-এর অনুমান, আর্থিক পরামর্শ নয়।</p>
+<div id="out">লোড হচ্ছে…</div>
+<script>
+const out=document.getElementById('out');
+const add=(tag,text,to=out)=>{const e=document.createElement(tag);e.textContent=text;to.append(e);return e};
+const when=t=>new Date(t*1000).toLocaleString('bn-BD');
+async function load(){
+  try{
+    const d=await (await fetch('/api/ai/prenews')).json();
+    out.textContent='';
+    add('h3',d.total?`Win rate: ${Math.round(d.wins/d.total*100)}% (${d.wins}/${d.total})`:'এখনো কোনো ফলাফল নেই');
+    d.next.forEach(n=>add('p',`আসছে: ${n.title} (${when(n.time)})`));
+    d.signals.forEach(s=>{const a=add('article','');
+      add('strong',`${s.direction} · ${s.confidence}% · ${s.result||'অপেক্ষায়'}`,a);
+      add('p',`${s.title} (${when(s.time)})`,a);add('p',s.reason,a)});
+  }catch(e){out.textContent='ডেটা আনা যায়নি'}
+}
+load();setInterval(load,60000);
+</script></html>

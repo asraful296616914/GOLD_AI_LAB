@@ -1039,8 +1039,15 @@ def engine_page():
     return FileResponse(FRONTEND_DIR / "engine.html")
 
 
+from app import prenews  # noqa: E402
+
+app.include_router(prenews.router)
+PRENEWS_TASKS = []
+
+
 @app.on_event("startup")
 async def start_ai_signals():
+    PRENEWS_TASKS.append(asyncio.create_task(prenews.loop()))
     await start_background()
     await binary.start_background()
     await btc.start_background()
