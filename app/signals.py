@@ -52,7 +52,7 @@ LIVE_TFS = [
 ] or ["15"]
 STRAT_TF = LIVE_TFS[0]
 STRAT_WINDOW = {"5": 400, "15": 200, "60": 160}
-SCAN_SECONDS = max(60, int(os.getenv("SCAN_MINUTES", "5")) * 60)
+SCAN_SECONDS = max(60, int(os.getenv("SCAN_MINUTES", "1")) * 60)
 PAPER_START_BALANCE = float(os.getenv("PAPER_START_BALANCE", "10000"))
 PAPER_RISK_PCT = float(os.getenv("PAPER_RISK_PCT", "1"))
 # Strategy Lab: every signal is paper-traded in the lab. A strategy is promoted to the MAIN list
