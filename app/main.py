@@ -14,7 +14,7 @@ from fastapi import (
     FastAPI, HTTPException, Query,
     WebSocket, WebSocketDisconnect
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
@@ -258,6 +258,46 @@ def handle_pyth_error(response, endpoint):
 @app.get("/", include_in_schema=False)
 def dashboard():
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+# ---- SEO: robots.txt, sitemap.xml, Google Search Console verification ----
+SITE_URL = os.getenv("SITE_URL", "https://goldailab.up.railway.app").rstrip("/")
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt():
+    return PlainTextResponse(
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        f"Sitemap: {SITE_URL}/sitemap.xml\n"
+    )
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def sitemap_xml():
+    pages = ["/", "/signals", "/lab", "/binary", "/btc", "/prenews"]
+    urls = "".join(
+        f"<url><loc>{SITE_URL}{p}</loc><changefreq>daily</changefreq></url>"
+        for p in pages
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"{urls}</urlset>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+@app.get("/google{token}.html", include_in_schema=False)
+def google_verification(token: str):
+    # Google Search Console HTML-file verification: put the downloaded
+    # google<token>.html file inside the frontend/ folder.
+    name = f"google{token}.html"
+    path = FRONTEND_DIR / name
+    if not token.isalnum() or not path.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(path, media_type="text/html")
 
 
 @app.get("/health")
