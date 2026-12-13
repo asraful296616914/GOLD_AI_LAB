@@ -1086,6 +1086,12 @@ app.include_router(prenews.router)
 from app import push as push_api  # noqa: E402
 
 app.include_router(push_api.router)
+
+
+@app.get("/app", include_in_schema=False)
+def mobile_app_shell():
+    """Mobile app shell (side menu + all pages) used by the Gold AI Signal Android app."""
+    return FileResponse(FRONTEND_DIR / "app.html", headers={"Cache-Control": "no-store"})
 PRENEWS_TASKS = []
 
 

@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111820">
+<meta name="robots" content="noindex">
+<title>Gold AI Signal</title>
+<link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+<style>
+:root{--bar:#111820;--bg:#080d18;--line:#1c2740;--gold:#e6b95f;--text:#e6ebf5;--muted:#8a96b0;--drawer:#0c141f;--green:#22c55e;--red:#ef4444}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Noto Sans Bengali",sans-serif;overscroll-behavior:none}
+body{overflow:hidden}
+.shell{display:flex;height:100vh;height:100dvh;width:100%}
+.col{flex:1;min-width:0;display:flex;flex-direction:column}
+.bar{flex:0 0 auto;display:flex;align-items:center;gap:10px;height:56px;padding:0 8px;padding-top:env(safe-area-inset-top);box-sizing:content-box;background:var(--bar);border-bottom:1px solid var(--line)}
+.ib{width:44px;height:44px;border:0;border-radius:12px;background:transparent;color:var(--gold);display:grid;place-items:center;cursor:pointer;flex:0 0 auto}
+.ib:active{background:rgba(230,185,95,.14)}
+.ib svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.logo{width:32px;height:32px;border-radius:8px;flex:0 0 auto}
+.ttl{flex:1;min-width:0;line-height:1.15}
+.ttl b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ttl small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px rgba(34,197,94,.18);flex:0 0 auto}
+.dot.off{background:var(--red);box-shadow:0 0 0 3px rgba(239,68,68,.18)}
+.view{position:relative;flex:1;min-height:0;background:var(--bg)}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+.loader{position:absolute;inset:0;display:grid;place-items:center;background:var(--bg);transition:opacity .2s}
+.loader.hide{opacity:0;pointer-events:none}
+.spin{width:34px;height:34px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--gold);animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.offline{display:none;position:absolute;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));padding:11px 14px;border-radius:12px;background:#3a1620;border:1px solid #6b2433;color:#ffd5db;font-size:14px;text-align:center;z-index:3}
+.offline.show{display:block}
+.scrim{position:fixed;inset:0;background:rgba(0,0,0,.6);opacity:0;pointer-events:none;transition:opacity .25s;z-index:30}
+.edge{position:fixed;left:0;top:calc(56px + env(safe-area-inset-top));bottom:0;width:14px;z-index:20}
+.drawer{position:fixed;left:0;top:0;bottom:0;width:min(84vw,320px);background:var(--drawer);border-right:1px solid var(--line);transform:translateX(-102%);transition:transform .26s cubic-bezier(.2,.8,.2,1);z-index:40;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+body.open .drawer{transform:none}
+body.open .scrim{opacity:1;pointer-events:auto}
+.brand{display:flex;align-items:center;gap:12px;padding:18px 16px 14px;border-bottom:1px solid var(--line)}
+.brand img{width:44px;height:44px;border-radius:11px}
+.brand b{display:block;font-size:17px;color:var(--gold)}
+.brand small{color:var(--muted);font-size:11px;letter-spacing:.08em}
+nav{flex:1;overflow-y:auto;padding:6px 10px 12px;-webkit-overflow-scrolling:touch}
+.grp{margin:14px 8px 6px;font-size:11px;letter-spacing:.1em;color:var(--muted);font-weight:700}
+.it{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 10px;border:0;border-radius:12px;background:transparent;color:var(--text);text-align:left;font:inherit;cursor:pointer}
+.it:active{background:rgba(255,255,255,.06)}
+.it.on{background:rgba(230,185,95,.14);box-shadow:inset 3px 0 0 var(--gold)}
+.ic{width:36px;height:36px;border-radius:10px;background:#162131;color:var(--gold);display:grid;place-items:center;font-weight:800;font-size:15px;flex:0 0 auto}
+.it.on .ic{background:var(--gold);color:#111820}
+.tx b{display:block;font-size:15px;font-weight:600}
+.tx small{display:block;font-size:11px;color:var(--muted);margin-top:1px}
+.foot{padding:10px 16px 14px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
+@media (min-width:900px){
+ .drawer{position:static;transform:none!important;flex:0 0 280px;width:280px;z-index:1}
+ .scrim,.edge,#menu{display:none}
+}
+</style>
+</head>
+<body>
+<div class="shell">
+ <aside class="drawer" id="drawer" aria-label="মেনু">
+  <div class="brand"><img src="/static/logo.svg" alt=""><div><b>Gold AI Signal</b><small>GOLD AI LAB</small></div></div>
+  <nav id="nav"></nav>
+  <div class="foot">Gold AI Signal · শিক্ষামূলক বিশ্লেষণ, বিনিয়োগ পরামর্শ নয়</div>
+ </aside>
+ <div class="col">
+  <header class="bar">
+   <button class="ib" id="menu" aria-label="মেনু খুলুন"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+   <img class="logo" src="/static/logo.svg" alt="">
+   <div class="ttl"><b id="t1">Gold AI Signal</b><small id="t2">GOLD AI LAB</small></div>
+   <span class="dot" id="dot" title="অনলাইন"></span>
+   <button class="ib" id="reload" aria-label="রিফ্রেশ"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+  </header>
+  <main class="view">
+   <iframe id="frame" title="Gold AI Signal"></iframe>
+   <div class="loader" id="loader"><div class="spin"></div></div>
+   <div class="offline" id="offline">ইন্টারনেট সংযোগ নেই। সংযোগ এলে আবার লোড হবে।</div>
+  </main>
+ </div>
+</div>
+<div class="scrim" id="scrim"></div>
+<div class="edge" id="edge"></div>
+<script>
+(function(){
+'use strict';
+var PAGES=[
+ {id:'gold',g:'চার্ট',t:'গোল্ড চার্ট',s:'Gold · Market Monitor',u:'/#market',i:'Au'},
+ {id:'btc',g:'চার্ট',t:'BTC চার্ট',s:'Bitcoin signals',u:'/btc',i:'\u20bf'},
+ {id:'binary',g:'চার্ট',t:'বাইনারি চার্ট',s:'Binary signals',u:'/binary',i:'\u23f1'},
+ {id:'signals',g:'সিগন্যাল',t:'AI সিগন্যাল',s:'AI-approved signals',u:'/signals',i:'\u25c9'},
+ {id:'lab',g:'সিগন্যাল',t:'স্ট্র্যাটেজি ল্যাব',s:'Strategy Lab',u:'/lab',i:'\u2697'},
+ {id:'prenews',g:'সিগন্যাল',t:'নিউজ সিগন্যাল',s:'News prediction',u:'/prenews',i:'\u26a1'},
+ {id:'watch',g:'সিগন্যাল',t:'লাইভ ওয়াচ',s:'Live watch',u:'/watch',i:'\u25ce'},
+ {id:'dashboard',g:'ড্যাশবোর্ড',t:'ড্যাশবোর্ড',s:'Overview',u:'/#dashboard',i:'\u25a6'},
+ {id:'research',g:'ড্যাশবোর্ড',t:'AI রিসার্চ',s:'AI research',u:'/#research',i:'\u2318'},
+ {id:'news',g:'ড্যাশবোর্ড',t:'নিউজ সেন্টার',s:'News center',u:'/#news',i:'\u25a4'},
+ {id:'events',g:'ড্যাশবোর্ড',t:'ইকোনমিক ইভেন্ট',s:'Economic events',u:'/#events',i:'\u25f7'},
+ {id:'engine',g:'সিস্টেম',t:'সিগন্যাল ইঞ্জিন',s:'Signal engine',u:'/engine',i:'\u2699'},
+ {id:'database',g:'সিস্টেম',t:'ডাটাবেস মনিটর',s:'Database monitor',u:'/#database',i:'\u25a3'},
+ {id:'activity',g:'সিস্টেম',t:'সিস্টেম অ্যাক্টিভিটি',s:'System activity',u:'/#activity',i:'\u2301'}
+];
+var DEFAULT='gold', PAGE={}, HASHMAP={market:'gold',dashboard:'dashboard',research:'research',news:'news',events:'events',database:'database',activity:'activity'};
+PAGES.forEach(function(p){PAGE[p.id]=p;});
+var PATHMAP={'/btc':'btc','/binary':'binary','/signals':'signals','/lab':'lab','/prenews':'prenews','/watch':'watch','/engine':'engine'};
+
+var $=function(i){return document.getElementById(i);};
+var frame=$('frame'), loader=$('loader'), nav=$('nav'), cur=null, drawerPushed=false, loadTimer=null;
+var wide=window.matchMedia('(min-width:900px)');
+
+var SKIN=[
+':root{color-scheme:dark}',
+'html{-webkit-text-size-adjust:100%}',
+'body{overflow-x:hidden!important}',
+'*{-webkit-tap-highlight-color:transparent}',
+'header a,header h1{display:none!important}',
+'header{margin:0 0 6px!important;min-height:0!important}',
+'body{padding:10px 10px 28px!important;max-width:none!important}',
+'.card{border-radius:14px!important}',
+'button,select,input:not([type=checkbox]):not([type=radio]),textarea{min-height:42px;font-size:15px}',
+'.grid{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))!important}',
+'table{font-size:12px!important}',
+'td,th{padding:7px 5px!important}',
+'.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}',
+'img,canvas,svg,video{max-width:100%}',
+'.seo-about{display:none!important}',
+'.sidebar,.topbar{display:none!important}',
+'.app-container{display:block!important}',
+'.main-content{margin-left:0!important;width:100%!important;padding:12px 12px 28px!important}',
+'.welcome-section{flex-direction:column!important;gap:12px!important}',
+'.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important}',
+'@media (max-width:700px){table{display:block;overflow-x:auto;max-width:100%}}'
+].join('\n');
+
+function build(){
+ var html='', last='';
+ PAGES.forEach(function(p){
+  if(p.g!==last){html+='<div class="grp">'+p.g+'</div>';last=p.g;}
+  html+='<button class="it" data-id="'+p.id+'"><span class="ic">'+p.i+'</span><span class="tx"><b>'+p.t+'</b><small>'+p.s+'</small></span></button>';
+ });
+ nav.innerHTML=html;
+ nav.addEventListener('click',function(e){
+  var b=e.target.closest('.it'); if(b) go(b.getAttribute('data-id'));
+ });
+}
+function fromHash(){
+ var h=(location.hash||'').replace('#','');
+ if(PAGE[h]) return h;
+ try{var s=localStorage.getItem('gas_last'); if(PAGE[s]) return s;}catch(e){}
+ return DEFAULT;
+}
+function idFromUrl(u){
+ if(PATHMAP[u.pathname]) return PATHMAP[u.pathname];
+ if(u.pathname==='/'||u.pathname===''){ var h=u.hash.replace('#',''); return HASHMAP[h]||'dashboard'; }
+ return null;
+}
+function setActive(){
+ var els=nav.querySelectorAll('.it');
+ for(var i=0;i<els.length;i++){els[i].classList.toggle('on',els[i].getAttribute('data-id')===cur);}
+ var p=PAGE[cur]; $('t1').textContent=p.t; $('t2').textContent=p.s; document.title=p.t+' · Gold AI Signal';
+}
+function showLoader(){
+ loader.classList.remove('hide'); clearTimeout(loadTimer);
+ loadTimer=setTimeout(hideLoader,12000);
+}
+function hideLoader(){ clearTimeout(loadTimer); loader.classList.add('hide'); }
+
+function load(id){
+ var p=PAGE[id]||PAGE[DEFAULT]; cur=p.id;
+ try{localStorage.setItem('gas_last',cur);}catch(e){}
+ setActive();
+ var u=new URL(p.u,location.origin), same=false, cw=frame.contentWindow;
+ try{ same=cw&&cw.location.origin===location.origin&&u.pathname==='/'&&cw.location.pathname==='/'&&cw.document.readyState==='complete'; }catch(e){}
+ if(same){
+  var el=u.hash?cw.document.getElementById(u.hash.slice(1)):null;
+  if(el){ el.scrollIntoView(); } else { cw.scrollTo(0,0); }
+  try{ history.replaceState(history.state,'',location.href); }catch(e){}
+  hideLoader();
+ } else { showLoader(); frame.src=p.u; }
+}
+function go(id){
+ if(document.body.classList.contains('open')){
+  document.body.classList.remove('open');
+  if(drawerPushed){ drawerPushed=false; try{history.replaceState({},'','#'+id);}catch(e){} load(id); return; }
+ }
+ if(location.hash==='#'+id){ load(id); } else { location.hash=id; }
+}
+function openDrawer(){
+ if(wide.matches||document.body.classList.contains('open')) return;
+ document.body.classList.add('open');
+ try{history.pushState({d:1},'',location.href); drawerPushed=true;}catch(e){}
+}
+function closeDrawer(){
+ if(!document.body.classList.contains('open')) return;
+ document.body.classList.remove('open');
+ if(drawerPushed){ drawerPushed=false; history.back(); }
+}
+window.addEventListener('popstate',function(){
+ if(document.body.classList.contains('open')){ document.body.classList.remove('open'); drawerPushed=false; }
+});
+window.addEventListener('hashchange',function(){ load(fromHash()); });
+
+function skin(doc){
+ if(!doc||!doc.head||doc.getElementById('gas-skin')) return;
+ var s=doc.createElement('style'); s.id='gas-skin'; s.textContent=SKIN; doc.head.appendChild(s);
+ if(!doc.querySelector('meta[name=viewport]')){
+  var m=doc.createElement('meta'); m.name='viewport'; m.content='width=device-width, initial-scale=1'; doc.head.appendChild(m);
+ }
+}
+frame.addEventListener('load',function(){
+ var doc=null, cw=null;
+ try{ cw=frame.contentWindow; doc=frame.contentDocument; var h=cw.location.href; if(!h||h==='about:blank') return; }catch(e){ hideLoader(); return; }
+ skin(doc);
+ try{
+  var id=idFromUrl(cw.location);
+  if(id&&id!==cur){ cur=id; try{localStorage.setItem('gas_last',cur);}catch(e){} setActive(); try{history.replaceState(history.state,'','#'+id);}catch(e){} }
+  doc.addEventListener('click',function(e){
+   var a=e.target.closest&&e.target.closest('a[href]'); if(!a) return;
+   var u; try{u=new URL(a.href,cw.location.href);}catch(x){return;}
+   if(u.origin!==location.origin) return;
+   var t=idFromUrl(u); if(t){ e.preventDefault(); go(t); }
+  },true);
+  cw.addEventListener('beforeunload',function(){ showLoader(); });
+ }catch(e){}
+ hideLoader();
+});
+
+$('menu').addEventListener('click',openDrawer);
+$('scrim').addEventListener('click',closeDrawer);
+$('reload').addEventListener('click',function(){
+ showLoader();
+ try{ frame.contentWindow.location.reload(); }catch(e){ frame.src=frame.src; }
+});
+var sx=0,sy=0,tr=false;
+function ts(e){var t=e.touches[0]; sx=t.clientX; sy=t.clientY; tr=true;}
+$('edge').addEventListener('touchstart',ts,{passive:true});
+$('edge').addEventListener('touchmove',function(e){
+ if(!tr) return; var t=e.touches[0];
+ if(t.clientX-sx>45&&Math.abs(t.clientY-sy)<45){ tr=false; openDrawer(); }
+},{passive:true});
+$('drawer').addEventListener('touchstart',ts,{passive:true});
+$('drawer').addEventListener('touchmove',function(e){
+ if(!tr) return; var t=e.touches[0];
+ if(sx-t.clientX>60&&Math.abs(t.clientY-sy)<45){ tr=false; closeDrawer(); }
+},{passive:true});
+
+function net(){
+ var on=navigator.onLine!==false;
+ $('dot').classList.toggle('off',!on); $('offline').classList.toggle('show',!on);
+ $('dot').title=on?'অনলাইন':'অফলাইন';
+}
+window.addEventListener('online',function(){ net(); if(frame.contentWindow) { showLoader(); try{frame.contentWindow.location.reload();}catch(e){frame.src=frame.src;} } });
+window.addEventListener('offline',net);
+
+build(); net(); load(fromHash());
+})();
+</script>
+</body>
+</html>
