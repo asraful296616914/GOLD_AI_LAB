@@ -20,17 +20,9 @@ COOLDOWN = max(1, int(os.getenv("GEMINI_KEY_COOLDOWN_MINUTES", "15"))) * 60
 BAD_KEY_COOLDOWN = 6 * 3600
 
 STATE = {"current": 1}
-# Slot 4 is the separate news key (saved from the News page). It is never part of _keys(),
-# so only the news brief can use it, and the news brief uses nothing else once it is set.
-NEWS_SLOT = len(ENV_NAMES) + 1
-NEWS = {"key": "", "loaded": False}
-NEWS_DDL = "CREATE TABLE IF NOT EXISTS ai_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-# Old keys start with AIza, new AI Studio keys with AQ. ; Google itself checks the key below.
-NEWS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~+=-]{19,299}$")
-MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
 USAGE = {
     slot: {"calls": 0, "last_status": None, "last_at": None, "cooldown_until": 0.0}
-    for slot in range(1, NEWS_SLOT + 1)
+    for slot in range(1, len(ENV_NAMES) + 1)
 }
 
 
@@ -43,24 +35,6 @@ def _keys():
             seen.add(key)
             out.append((slot, key))
     return out
-
-
-async def load_news_key(force=False):
-    """The news-only key: saved on the News page (database) or GEMINI_NEWS_API_KEY."""
-    if NEWS["loaded"] and not force:
-        return NEWS["key"]
-    saved = ""
-    try:
-        from app import signals as sg
-
-        await asyncio.to_thread(sg.db_exec, NEWS_DDL)
-        rows = await asyncio.to_thread(sg.db_rows, "SELECT value FROM ai_settings WHERE key = 'gemini_news_key'")
-        saved = (rows[0]["value"] if rows else "").strip()
-        NEWS["loaded"] = True
-    except Exception:
-        logger.warning("Could not load the news Gemini key")
-    NEWS["key"] = saved or os.getenv("GEMINI_NEWS_API_KEY", "").strip()
-    return NEWS["key"]
 
 
 def any_configured():
@@ -171,24 +145,17 @@ MAX_SERVER_ERRORS = 8      # stop after this many 5xx / timeouts in one call
 
 
 async def generate(body, models, url_template, timeout=60, role="main"):
-    """Call Gemini with automatic key rotation.
+    """Call Gemini with automatic key rotation (role is kept only for old callers; every task uses the same keys).
 
     Returns (data, model, error). Tries the current key on every model; when it is
     rate-limited (429) or invalid, it is paused and the next key is used.
     """
-    news_key = await load_news_key() if role == "news" else ""
-    if news_key:
-        # news analysis with its own key: nothing else is used, and no other task uses this key
-        if USAGE[NEWS_SLOT]["cooldown_until"] > time.time():
-            return None, None, "নিউজ Gemini কী-র লিমিট শেষ, কিছুক্ষণ পরে আবার চেষ্টা হবে (429)"
-        pool = [(NEWS_SLOT, news_key)]
-    else:
-        keys = _keys()
-        if not keys:
-            return None, None, "GEMINI_API_KEY সেট করা নেই"
-        pool = _available()
-        if not pool:
-            return None, None, "সব Gemini কী-র লিমিট শেষ, কিছুক্ষণ পরে আবার চেষ্টা হবে (429)"
+    keys = _keys()
+    if not keys:
+        return None, None, "GEMINI_API_KEY সেট করা নেই"
+    pool = _available()
+    if not pool:
+        return None, None, "সব Gemini কী-র লিমিট শেষ, কিছুক্ষণ পরে আবার চেষ্টা হবে (429)"
 
     last_error = "কোনো Gemini মডেল পাওয়া যায়নি"
     notes = []
@@ -240,10 +207,9 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                         break
                     if response.status_code != 200:
                         return None, None, f"Gemini ত্রুটি {response.status_code} ({model})"
-                    if slot != NEWS_SLOT:
-                        if STATE["current"] != slot:
-                            logger.info("Gemini key switched to %s", slot)
-                        STATE["current"] = slot
+                    if STATE["current"] != slot:
+                        logger.info("Gemini key switched to %s", slot)
+                    STATE["current"] = slot
                     return response.json(), model, None
                 if limited:
                     _cooldown(slot, _until_reset() if (daily_hit and not other_429) else COOLDOWN)
@@ -263,7 +229,7 @@ async def keys_status():
         "active_slot": STATE["current"],
         "slots": [
             {
-                "slot": slot, "configured": bool(NEWS["key"]) if slot == NEWS_SLOT else any(s == slot for s, _ in _keys()),
+                "slot": slot, "configured": any(s == slot for s, _ in _keys()),
                 "calls": USAGE[slot]["calls"], "last_status": USAGE[slot]["last_status"],
                 "last_at": USAGE[slot]["last_at"],
                 "paused_for_seconds": max(0, int(USAGE[slot]["cooldown_until"] - now)),
@@ -289,63 +255,6 @@ async def _payload(request):
         raise HTTPException(status_code=400, detail="অনুরোধ পড়া যায়নি")
 
 
-async def _store(value):
-    from app import signals as sg
-
-    await asyncio.to_thread(sg.db_exec, NEWS_DDL)
-    await asyncio.to_thread(
-        sg.db_exec,
-        "INSERT INTO ai_settings (key, value) VALUES (:key, :value) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-        {"key": "gemini_news_key", "value": value},
-    )
-    NEWS["key"], NEWS["loaded"] = value or os.getenv("GEMINI_NEWS_API_KEY", "").strip(), True
-    USAGE[NEWS_SLOT]["cooldown_until"] = 0.0
-    from app import analyst
-
-    analyst.STATE["brief_at"] = 0  # build a fresh brief with the new key on the next cycle
-    analyst.STATE["brief_error"] = None
-
-
-@router.get("/api/ai/news-key")
-async def news_key_status():
-    key = await load_news_key()
-    use = USAGE[NEWS_SLOT]
-    return {
-        "configured": bool(key), "hint": ("…" + key[-4:]) if key else "",
-        "admin_missing": not bool(os.getenv("ADMIN_KEY", "")),
-        "calls": use["calls"], "last_status": use["last_status"],
-        "paused_for_seconds": max(0, int(use["cooldown_until"] - time.time())),
-    }
-
-
-@router.post("/api/ai/news-key/save")
-async def news_key_save(request: Request):
-    payload = await _payload(request)
-    _check_admin(payload)
-    key = str(payload.get("key", "")).strip().strip("\"'")
-    if not NEWS_KEY_RE.match(key):
-        raise HTTPException(status_code=400, detail="কী-র ফরম্যাট ঠিক নয়: ফাঁকা জায়গা ছাড়া শুধু কী-টা পেস্ট করুন (AIza… বা AQ.… দিয়ে শুরু)")
-    try:  # lists one model: checks the key without using any generation quota
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.get(MODELS_URL, headers={"x-goog-api-key": key})
-        if _bad_key(response):
-            raise HTTPException(status_code=400, detail="Google এই কী গ্রহণ করেনি, কী ঠিক আছে কিনা দেখুন")
-    except HTTPException:
-        raise
-    except Exception:
-        logger.warning("News key check skipped (network)")
-    await _store(key)
-    return await news_key_status()
-
-
-@router.post("/api/ai/news-key/clear")
-async def news_key_clear(request: Request):
-    payload = await _payload(request)
-    _check_admin(payload)
-    await _store("")
-    return await news_key_status()
-
-
 # ---------------------------------------------------------------- admin panel
 ADMIN_PAGE = Path(__file__).resolve().parent.parent / "frontend" / "admin.html"
 
@@ -362,14 +271,11 @@ async def admin_gemini(request: Request):
     used = await asyncio.to_thread(_usage_today)
     now = time.time()
     slots = list(_keys())
-    news_key = await load_news_key()
-    if news_key:
-        slots.append((NEWS_SLOT, news_key))
     keys = []
     for slot, key in slots:
         row = used.get(slot) or {}
         keys.append({
-            "slot": slot, "news": slot == NEWS_SLOT, "hint": key[-4:],
+            "slot": slot, "hint": key[-4:],
             "active": slot == STATE["current"],
             "calls": row.get("calls", 0), "ok": row.get("ok", 0), "failed": row.get("failed", 0),
             "last_status": row.get("last_status"), "last_at": row.get("last_at"),

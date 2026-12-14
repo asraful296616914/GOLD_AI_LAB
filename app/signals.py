@@ -28,6 +28,8 @@ router = APIRouter()
 router.include_router(backtest.router)
 router.include_router(notify.router)
 router.include_router(gkeys.router)
+from app import agent  # noqa: E402
+router.include_router(agent.router)
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip()
 GEMINI_FALLBACKS = [
