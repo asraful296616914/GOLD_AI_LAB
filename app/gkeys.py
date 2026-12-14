@@ -13,15 +13,21 @@ from fastapi.responses import FileResponse
 logger = logging.getLogger("gold-ai-lab.gkeys")
 router = APIRouter()
 
-# Railway Variables: GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3 (in this order).
-# One key is used until its limit ends, then the next key takes over automatically.
+# Railway Variables: GEMINI_API_KEY, GEMINI_API_KEY_2, ... GEMINI_API_KEY_15.
+# Rules: a failed call is retried on the SAME key up to TRIES_PER_KEY times, then the next key is used
+# at once (no waiting time). A key that fails FAIL_STREAK_LIMIT rounds in a row, is rejected by Google,
+# or has used DAILY_LIMIT successful calls today is set aside until the daily reset.
 ENV_NAMES = ("GEMINI_API_KEY",) + tuple(f"GEMINI_API_KEY_{i}" for i in range(2, 16))  # 15 keys
-COOLDOWN = max(1, int(os.getenv("GEMINI_KEY_COOLDOWN_MINUTES", "15"))) * 60
-BAD_KEY_COOLDOWN = 6 * 3600
+DAILY_LIMIT = max(1, int(os.getenv("GEMINI_KEY_DAILY_LIMIT", "100")))
+TRIES_PER_KEY = max(1, int(os.getenv("GEMINI_TRIES_PER_KEY", "3")))
+FAIL_STREAK_LIMIT = max(1, int(os.getenv("GEMINI_KEY_FAIL_STREAK", "3")))
+MAX_TOTAL_TRIES = 12  # most Gemini requests one call may make (keeps a call from running for minutes)
 
 STATE = {"current": 1}
+SEED = {"day": ""}
 USAGE = {
-    slot: {"calls": 0, "last_status": None, "last_at": None, "cooldown_until": 0.0, "last_error": ""}
+    slot: {"calls": 0, "last_status": None, "last_at": None, "last_error": "",
+           "bench_until": 0.0, "bench_reason": "", "streak": 0, "ok_today": 0, "day": ""}
     for slot in range(1, len(ENV_NAMES) + 1)
 }
 
@@ -41,16 +47,45 @@ def any_configured():
     return bool(_keys())
 
 
+def _roll_day():
+    """New Google quota day: every key starts fresh."""
+    day = _quota_day()
+    for use in USAGE.values():
+        if use["day"] != day:
+            use.update(day=day, ok_today=0, streak=0, bench_until=0.0, bench_reason="")
+
+
+async def _seed():
+    """After a restart, pick up today's successful-call counts from the database once."""
+    day = _quota_day()
+    if SEED["day"] == day:
+        return
+    SEED["day"] = day
+    try:
+        rows = await asyncio.to_thread(_usage_today)
+    except Exception:
+        logger.warning("Could not load today's Gemini usage")
+        return
+    for slot, row in rows.items():
+        if slot in USAGE:
+            USAGE[slot]["ok_today"] = max(USAGE[slot]["ok_today"], int(row.get("ok") or 0))
+            if USAGE[slot]["ok_today"] >= DAILY_LIMIT:
+                _bench(slot, f"আজকের {DAILY_LIMIT}টা কল শেষ")
+
+
 def _available(now=None):
-    """Keys not cooling down, starting from the one currently in use."""
+    """Keys that are not set aside today, starting from the one currently in use."""
     now = now or time.time()
-    keys = [(s, k) for s, k in _keys() if USAGE[s]["cooldown_until"] <= now]
+    keys = [(s, k) for s, k in _keys() if USAGE[s]["bench_until"] <= now and USAGE[s]["ok_today"] < DAILY_LIMIT]
     keys.sort(key=lambda item: (item[0] < STATE["current"], item[0]))
     return keys
 
 
-def _cooldown(slot, seconds):
-    USAGE[slot]["cooldown_until"] = time.time() + seconds
+def _bench(slot, reason, seconds=None):
+    """Set a key aside until the daily reset."""
+    USAGE[slot]["bench_until"] = time.time() + (seconds if seconds is not None else _until_reset())
+    USAGE[slot]["bench_reason"] = reason
+    logger.warning("Gemini key %s set aside for today: %s", slot, reason)
 
 
 def record(slot, status_code, reason=""):
@@ -142,81 +177,79 @@ def _bad_key(response):
     return response.status_code == 400 and "API_KEY_INVALID" in response.text
 
 
-MAX_SERVER_ERRORS = 8      # stop after this many 5xx / timeouts in one call
 
 
 async def generate(body, models, url_template, timeout=60, role="main"):
-    """Call Gemini with automatic key rotation (role is kept only for old callers; every task uses the same keys).
+    """Call Gemini with key rotation (role is kept only for old callers; every task uses the same keys).
 
-    Returns (data, model, error). Tries the current key on every model; when it is
-    rate-limited (429) or invalid, it is paused and the next key is used.
+    Returns (data, model, error). A failed call is retried on the same key (TRIES_PER_KEY times),
+    then the next key is used straight away. Keys that keep failing, are rejected, or reached
+    DAILY_LIMIT successful calls are set aside for the rest of the day.
     """
-    keys = _keys()
-    if not keys:
+    if not _keys():
         return None, None, "GEMINI_API_KEY সেট করা নেই"
+    _roll_day()
+    await _seed()
     pool = _available()
     if not pool:
-        return None, None, "সব Gemini কী-র লিমিট শেষ, কিছুক্ষণ পরে আবার চেষ্টা হবে (429)"
+        return None, None, "সব Gemini কী-র লিমিট শেষ বা আজকের জন্য বাদ (অ্যাডমিন প্যানেল থেকে রিসেট করা যাবে)"
 
-    last_error = "কোনো Gemini মডেল পাওয়া যায়নি"
-    notes = []
-    server_errors = 0
+    notes, total, last_error = [], 0, "কোনো Gemini মডেল পাওয়া যায়নি"
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             for slot, key in pool:
+                if total >= MAX_TOTAL_TRIES:
+                    break
                 headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
-                limited = False
-                daily_hit, other_429 = False, False
-                for model in models:
+                usable, tries = list(models), 0
+                while tries < TRIES_PER_KEY and usable and total < MAX_TOTAL_TRIES:
+                    model = usable[tries % len(usable)]
                     try:
                         response = await client.post(url_template.format(model=model), headers=headers, json=body)
                     except httpx.HTTPError as error:
-                        server_errors += 1
+                        tries += 1
+                        total += 1
                         last_error = f"{model}: সংযোগ/টাইমআউট ({type(error).__name__})"
                         notes.append(last_error)
-                        if server_errors >= MAX_SERVER_ERRORS:
-                            break
+                        await asyncio.sleep(0.4)
                         continue
                     record(slot, response.status_code, _why(response) if response.status_code != 200 else "")
                     await asyncio.to_thread(_save_usage, slot, response.status_code)
-                    if response.status_code == 404:
+                    code = response.status_code
+                    if code == 404:
+                        # this model does not exist: not the key's fault, so it is not a try
+                        usable.remove(model)
                         last_error = f"{model}: মডেল নেই (404)"
                         notes.append(last_error)
                         continue
-                    if response.status_code >= 500:
-                        # Google-side overload (503 etc.): try the next model / key instead of giving up
-                        server_errors += 1
-                        last_error = f"{model}: Gemini ব্যস্ত ({response.status_code})"
-                        notes.append(last_error)
-                        if server_errors >= MAX_SERVER_ERRORS:
-                            break
-                        continue
-                    if response.status_code == 429:
-                        limited = True
-                        if _is_daily(response):
-                            daily_hit = True
-                        else:
-                            other_429 = True
-                        last_error = f"{model}: লিমিট শেষ (429)" + _why(response)
-                        notes.append(last_error)
-                        continue
                     if _bad_key(response):
-                        _cooldown(slot, BAD_KEY_COOLDOWN)
-                        last_error = f"Gemini কী {slot} কাজ করছে না ({response.status_code})"
-                        logger.warning("Gemini key %s rejected (%s), switching", slot, response.status_code)
-                        limited = False
+                        _bench(slot, "Google কী গ্রহণ করছে না (" + str(code) + ")")
+                        last_error = f"Gemini কী {slot} কাজ করছে না ({code})"
+                        tries = -1
                         break
-                    if response.status_code != 200:
-                        return None, None, f"Gemini ত্রুটি {response.status_code} ({model})"
-                    if STATE["current"] != slot:
-                        logger.info("Gemini key switched to %s", slot)
-                    STATE["current"] = slot
-                    return response.json(), model, None
-                if limited:
-                    _cooldown(slot, _until_reset() if (daily_hit and not other_429) else COOLDOWN)
-                    logger.warning("Gemini key %s limit reached, switching to next key", slot)
-                if server_errors >= MAX_SERVER_ERRORS:
-                    break
+                    if code == 200:
+                        use = USAGE[slot]
+                        use["ok_today"] += 1
+                        use["streak"] = 0
+                        if use["ok_today"] >= DAILY_LIMIT:
+                            _bench(slot, f"আজকের {DAILY_LIMIT}টা কল শেষ")
+                        if STATE["current"] != slot:
+                            logger.info("Gemini key switched to %s", slot)
+                        STATE["current"] = slot
+                        return response.json(), model, None
+                    if code == 429 or code >= 500:
+                        tries += 1
+                        total += 1
+                        last_error = f"{model}: " + ("লিমিট শেষ (429)" + _why(response) if code == 429 else f"Gemini ব্যস্ত ({code})")
+                        notes.append(last_error)
+                        await asyncio.sleep(0.4)
+                        continue
+                    return None, None, f"Gemini ত্রুটি {code} ({model})"
+                if tries > 0:  # this key failed every try of this round
+                    use = USAGE[slot]
+                    use["streak"] += 1
+                    if use["streak"] >= FAIL_STREAK_LIMIT:
+                        _bench(slot, f"{FAIL_STREAK_LIMIT} বার টানা ব্যর্থ, আজকের জন্য বাদ")
         return None, None, "; ".join(dict.fromkeys(notes)) or last_error
     except Exception as error:
         logger.exception("Gemini call failed")
@@ -233,7 +266,7 @@ async def keys_status():
                 "slot": slot, "configured": any(s == slot for s, _ in _keys()),
                 "calls": USAGE[slot]["calls"], "last_status": USAGE[slot]["last_status"],
                 "last_at": USAGE[slot]["last_at"],
-                "paused_for_seconds": max(0, int(USAGE[slot]["cooldown_until"] - now)),
+                "paused_for_seconds": max(0, int(USAGE[slot]["bench_until"] - now)),
             }
             for slot in USAGE
         ],
@@ -280,13 +313,28 @@ async def admin_gemini(request: Request):
             "active": slot == STATE["current"],
             "calls": row.get("calls", 0), "ok": row.get("ok", 0), "failed": row.get("failed", 0),
             "last_status": row.get("last_status"), "last_at": row.get("last_at"),
-            "paused_for_seconds": max(0, int(USAGE[slot]["cooldown_until"] - now)),
+            "paused_for_seconds": max(0, int(USAGE[slot]["bench_until"] - now)),
+            "benched": USAGE[slot]["bench_until"] > now or max(USAGE[slot]["ok_today"], row.get("ok", 0)) >= DAILY_LIMIT,
+            "bench_reason": USAGE[slot]["bench_reason"] or (f"আজকের {DAILY_LIMIT}টা কল শেষ" if row.get("ok", 0) >= DAILY_LIMIT else ""),
+            "ok_today": max(USAGE[slot]["ok_today"], row.get("ok", 0)),
             "last_error": USAGE[slot].get("last_error", ""),
         })
     return {
-        "day": _quota_day(), "total": len(keys),
+        "day": _quota_day(), "daily_limit": DAILY_LIMIT, "total": len(keys),
         "used": sum(1 for k in keys if k["calls"]),
-        "paused": sum(1 for k in keys if k["paused_for_seconds"]),
+        "paused": sum(1 for k in keys if k["benched"]),
         "calls": sum(k["calls"] for k in keys), "ok": sum(k["ok"] for k in keys),
         "failed": sum(k["failed"] for k in keys), "keys": keys,
     }
+
+
+@router.post("/api/admin/gemini-reset")
+async def admin_gemini_reset(request: Request):
+    """Bring back every key that was set aside for today (the daily call count is kept)."""
+    _check_admin(await _payload(request))
+    n = 0
+    for use in USAGE.values():
+        if use["bench_until"] or use["streak"]:
+            n += 1
+        use.update(bench_until=0.0, bench_reason="", streak=0)
+    return {"reset": n}
