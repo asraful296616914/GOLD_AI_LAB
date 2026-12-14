@@ -786,7 +786,7 @@ async def run_cycle(auto=False, light=False):
             else:
                 gemini, gemini_error = await gemini_analyze(summary_data)
                 if gemini_error and "429" in gemini_error:
-                    STATE["gemini_backoff_until"] = time.time() + 15 * 60
+                    STATE["gemini_backoff_until"] = time.time() + 60
 
             if gemini:
                 research = {
