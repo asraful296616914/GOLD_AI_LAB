@@ -103,6 +103,20 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
       if (k.last_error && k.last_status !== 200) card.appendChild(el("div", "muted", "কারণ: " + k.last_error));
       $("list").appendChild(card);
     });
+    var g = d.groq || { keys: [] };
+    $("list").appendChild(el("b", "", "Groq ব্যাকআপ কী: " + g.keys.length + "টা (শেষ রিস্টার্টের পরের হিসাব)"));
+    g.keys.forEach(function (k) {
+      var card = el("div", "card"), top = el("div", "row"), rest = k.resting_models.length;
+      var st = k.rejected ? ["bad", "কী বাতিল"] : rest ? ["warn", rest + "/" + g.models + " মডেল বিশ্রামে"]
+        : k.last_status == null ? ["muted", "এখনো লাগেনি"] : k.last_status === 200 ? ["ok", "ঠিক আছে"]
+        : ["warn", "সমস্যা (" + k.last_status + ")"];
+      top.appendChild(el("b", "", "Groq " + k.slot + " · …" + k.hint));
+      top.appendChild(el("span", st[0], st[1]));
+      card.appendChild(top);
+      card.appendChild(el("div", "muted", "কল " + k.calls + " · সফল " + k.ok + " · ব্যর্থ " + k.failed
+        + (k.last_at ? " · শেষ ব্যবহার " + new Date(k.last_at * 1000).toLocaleTimeString("bn-BD") : "")));
+      $("list").appendChild(card);
+    });
   }
   function out(text) {
     key = ""; try { localStorage.removeItem(NAME); } catch (e) {}

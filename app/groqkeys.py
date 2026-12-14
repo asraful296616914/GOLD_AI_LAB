@@ -18,6 +18,28 @@ MODELS = [m.strip() for m in os.getenv(
     "GROQ_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",") if m.strip()]
 MAX_TRIES = 8
 BENCH = {}  # slot or (slot, model) -> unix time until which it is skipped
+USAGE = {}  # slot -> counts since the last restart
+
+
+def _record(slot, code, ok):
+    use = USAGE.setdefault(slot, {"calls": 0, "ok": 0, "failed": 0, "last_status": None, "last_at": None})
+    use["calls"] += 1
+    use["ok" if ok else "failed"] += 1
+    use["last_status"], use["last_at"] = code, int(time.time())
+
+
+def status():
+    """For the admin panel; only the last 4 characters of a key are shown."""
+    now, rows = time.time(), []
+    for slot, key in _keys():
+        use = USAGE.get(slot, {})
+        rows.append({
+            "slot": slot, "hint": key[-4:], "calls": use.get("calls", 0), "ok": use.get("ok", 0),
+            "failed": use.get("failed", 0), "last_status": use.get("last_status"), "last_at": use.get("last_at"),
+            "rejected": BENCH.get(slot, 0) > now,
+            "resting_models": [m for m in MODELS if BENCH.get((slot, m), 0) > now],
+        })
+    return {"models": len(MODELS), "keys": rows}
 
 
 def _keys():
@@ -76,6 +98,7 @@ async def generate(body, timeout=45):
                 try:
                     response = await client.post(URL, headers={"Authorization": f"Bearer {key}"}, json=payload)
                     code = response.status_code
+                    _record(slot, code, code == 200)
                     if code == 200:
                         answer = response.json()["choices"][0]["message"]["content"] or ""
                         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()

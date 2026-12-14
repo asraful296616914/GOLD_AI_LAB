@@ -334,6 +334,7 @@ async def admin_gemini(request: Request):
             "last_error": USAGE[slot].get("last_error", ""),
         })
     return {
+        "groq": groqkeys.status(),
         "day": _quota_day(), "total": len(keys),
         "used": sum(1 for k in keys if k["calls"]),
         "paused": sum(1 for k in keys if k["benched"]),
