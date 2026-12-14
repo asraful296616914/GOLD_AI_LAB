@@ -233,7 +233,7 @@ def rules_signal(m, candles):
 def gemini_candidates():
     names = []
     for name in (STATE.get("gemini_model"), GEMINI_MODEL, *GEMINI_FALLBACKS):
-        if name and name not in names:
+        if name and "/" not in name and name not in names:  # "/" = a Groq model
             names.append(name)
     return names
 

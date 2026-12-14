@@ -10,6 +10,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from app import groqkeys
+
 logger = logging.getLogger("gold-ai-lab.gkeys")
 router = APIRouter()
 
@@ -189,6 +191,17 @@ def _bad_key(response):
 
 
 async def generate(body, models, url_template, timeout=60, role="main"):
+    """Gemini first; if it fails, Groq (only for requests without Google Search)."""
+    data, model, error = await _gemini_generate(body, models, url_template, timeout, role)
+    if data or body.get("tools"):
+        return data, model, error
+    backup, backup_model, backup_error = await groqkeys.generate(body, timeout)
+    if backup:
+        return backup, backup_model, None
+    return None, None, error
+
+
+async def _gemini_generate(body, models, url_template, timeout=60, role="main"):
     """Call Gemini with key rotation (role is kept only for old callers; every task uses the same keys).
 
     Returns (data, model, error). A failed call is retried on the same key (TRIES_PER_KEY times),

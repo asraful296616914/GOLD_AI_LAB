@@ -1,0 +1,97 @@
+"""Groq fallback: used only when Gemini fails on a request that needs no Google Search.
+
+Railway Variables: GROQ_API_KEY, GROQ_API_KEY_2 ... GROQ_API_KEY_9. Optional GROQ_MODELS (comma separated).
+Keys of the same Groq organization share one limit.
+"""
+import logging
+import os
+import re
+import time
+
+import httpx
+
+logger = logging.getLogger("gold-ai-lab.groq")
+
+URL = "https://api.groq.com/openai/v1/chat/completions"
+ENV_NAMES = ("GROQ_API_KEY",) + tuple(f"GROQ_API_KEY_{i}" for i in range(2, 10))  # 9 keys
+MODELS = [m.strip() for m in os.getenv(
+    "GROQ_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",") if m.strip()]
+MAX_TRIES = 8
+BENCH = {}  # slot or (slot, model) -> unix time until which it is skipped
+
+
+def _keys():
+    out, seen = [], set()
+    for slot, name in enumerate(ENV_NAMES, start=1):
+        key = os.getenv(name, "").strip()
+        if key and key not in seen:
+            seen.add(key)
+            out.append((slot, key))
+    return out
+
+
+def _messages(body):
+    """Gemini request body -> OpenAI style messages."""
+    def text(item):
+        return "".join(p.get("text", "") for p in item.get("parts", []))
+
+    out = []
+    if body.get("systemInstruction"):
+        out.append({"role": "system", "content": text(body["systemInstruction"])})
+    for item in body.get("contents", []):
+        role = "assistant" if item.get("role") == "model" else "user"
+        out.append({"role": role, "content": text(item)})
+    return out
+
+
+def _wait(response):
+    try:
+        return max(1.0, float(response.headers.get("retry-after", 60)))
+    except ValueError:
+        return 60.0
+
+
+async def generate(body, timeout=45):
+    """Returns (data shaped like a Gemini reply, model, error)."""
+    keys = _keys()
+    if not keys or body.get("tools"):
+        return None, None, "Groq ব্যবহার করা যায়নি"
+    config = body.get("generationConfig", {})
+    tries, last = 0, "সব Groq কী বিরতিতে আছে"
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for model in MODELS:
+            for slot, key in keys:
+                now = time.time()
+                if BENCH.get(slot, 0) > now or BENCH.get((slot, model), 0) > now:
+                    continue
+                if tries >= MAX_TRIES:
+                    return None, None, last
+                tries += 1
+                payload = {"model": model, "messages": _messages(body),
+                           "temperature": config.get("temperature", 0.3)}
+                if config.get("responseMimeType") == "application/json":
+                    payload["response_format"] = {"type": "json_object"}
+                if "gpt-oss" in model:
+                    payload["reasoning_effort"] = "low"
+                try:
+                    response = await client.post(URL, headers={"Authorization": f"Bearer {key}"}, json=payload)
+                    code = response.status_code
+                    if code == 200:
+                        answer = response.json()["choices"][0]["message"]["content"] or ""
+                        answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
+                        if answer:
+                            return {"candidates": [{"content": {"parts": [{"text": answer}]}}]}, model, None
+                        last = f"{model}: খালি উত্তর"
+                        break
+                except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
+                    last = f"{model}: {type(error).__name__}"
+                    continue
+                last = f"Groq {model}: ত্রুটি {code}"
+                if code in (401, 403):
+                    BENCH[slot] = now + 86400
+                elif code == 429:
+                    BENCH[(slot, model)] = now + _wait(response)
+                elif code < 500:
+                    break  # request or model problem: another key will not help
+    logger.warning(last)
+    return None, None, last
