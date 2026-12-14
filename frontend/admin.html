@@ -76,7 +76,7 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
 
   function status(k) {
     var s = k.last_status;
-    if (k.benched) return ["bad", "আজকের জন্য বাদ"];
+    if (k.benched) return ["bad", "বিশ্রামে " + Math.ceil(k.paused_for_seconds / 60) + " মিনিট"];
     if (s == null) return ["muted", "আজ ব্যবহার হয়নি"];
     if (s === 200) return ["ok", "ঠিক আছে"];
     if (s === 429) return ["warn", "লিমিট (429)"];
@@ -98,8 +98,8 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
       card.appendChild(top);
       card.appendChild(el("div", "muted", "কল " + k.calls + " · সফল " + k.ok + " · ব্যর্থ " + k.failed
         + (k.last_at ? " · শেষ ব্যবহার " + new Date(k.last_at * 1000).toLocaleTimeString("bn-BD") : "")));
-      card.appendChild(el("div", "muted", "আজ সফল " + k.ok_today + "/" + d.daily_limit));
-      if (k.benched && k.bench_reason) card.appendChild(el("div", "warn", "বাদ: " + k.bench_reason));
+      card.appendChild(el("div", "muted", "আজ সফল " + k.ok_today));
+      if (k.benched && k.bench_reason) card.appendChild(el("div", "warn", "কারণ: " + k.bench_reason));
       if (k.last_error && k.last_status !== 200) card.appendChild(el("div", "muted", "কারণ: " + k.last_error));
       $("list").appendChild(card);
     });

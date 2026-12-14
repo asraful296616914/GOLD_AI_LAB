@@ -233,7 +233,7 @@ def rules_signal(m, candles):
 def gemini_candidates():
     names = []
     for name in (STATE.get("gemini_model"), GEMINI_MODEL, *GEMINI_FALLBACKS):
-        if name and name not in names:
+        if name and "/" not in name and name not in names:  # "/" = a Groq model
             names.append(name)
     return names
 
@@ -786,7 +786,7 @@ async def run_cycle(auto=False, light=False):
             else:
                 gemini, gemini_error = await gemini_analyze(summary_data)
                 if gemini_error and "429" in gemini_error:
-                    STATE["gemini_backoff_until"] = time.time() + 15 * 60
+                    STATE["gemini_backoff_until"] = time.time() + 60
 
             if gemini:
                 research = {
