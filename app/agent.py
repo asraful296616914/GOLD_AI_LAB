@@ -116,7 +116,7 @@ async def admin_chat(request: Request):
     }
     started = time.time()
     data, model, error = await gkeys.generate(body, sg.gemini_candidates(), sg.GEMINI_URL, timeout=80)
-    if not data and "লিমিট শেষ" not in (error or ""):
+    if not data and "সব Gemini কী" not in (error or ""):
         # Search grounding may be unavailable for a model/key: answer from the site data alone.
         body.pop("tools", None)
         data, model, error = await gkeys.generate(body, sg.gemini_candidates(), sg.GEMINI_URL, timeout=80)

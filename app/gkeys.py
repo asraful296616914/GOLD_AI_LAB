@@ -92,7 +92,7 @@ def record(slot, status_code, reason=""):
     USAGE[slot]["calls"] += 1
     USAGE[slot]["last_status"] = status_code
     USAGE[slot]["last_at"] = int(time.time())
-    USAGE[slot]["last_error"] = reason.strip()[:260] if status_code != 200 else ""
+    USAGE[slot]["last_error"] = reason.strip()[:520] if status_code != 200 else ""
 
 
 USAGE_DDL = (
@@ -139,16 +139,25 @@ def _usage_today():
 
 
 def _why(response):
-    """Google's own reason for a 429 (which quota, per minute or per day, limit 0), shortened."""
+    """Google's own reason for an error (which quota, which model, the limit value), shortened."""
     try:
         err = response.json().get("error", {})
         text = " ".join(str(err.get("message", "")).split())
-        quota = [str(v.get("quotaMetric") or v.get("quotaId") or "") for d in err.get("details", []) if isinstance(d, dict)
-                 for v in d.get("violations", []) if isinstance(v, dict)]
-        return " [" + (text[:110] + (" | " + quota[0].split("/")[-1][:70] if quota and quota[0] else "")) + "]"
+        extra = []
+        for d in err.get("details", []):
+            if not isinstance(d, dict):
+                continue
+            for v in d.get("violations", []):
+                if not isinstance(v, dict):
+                    continue
+                dims = v.get("quotaDimensions") if isinstance(v.get("quotaDimensions"), dict) else {}
+                parts = [str(v.get("quotaMetric") or v.get("quotaId") or "").split("/")[-1][:70],
+                         "model " + str(dims["model"]) if dims.get("model") else "",
+                         "limit " + str(v["quotaValue"]) if v.get("quotaValue") is not None else ""]
+                extra.append(" ".join(p for p in parts if p))
+        return " [" + text[:260] + (" | " + "; ".join(dict.fromkeys(extra))[:200] if extra else "") + "]"
     except Exception:
         return ""
-
 
 
 def _is_daily(response):
@@ -194,15 +203,19 @@ async def generate(body, models, url_template, timeout=60, role="main"):
     if not pool:
         return None, None, "সব Gemini কী-র লিমিট শেষ বা আজকের জন্য বাদ (অ্যাডমিন প্যানেল থেকে রিসেট করা যাবে)"
 
+    # Google Search grounding has its own, much smaller quota than normal calls, so a failure of such a
+    # request says nothing about the key: it gets a small try budget and never counts against a key.
+    grounded = bool(body.get("tools"))
+    budget = TRIES_PER_KEY if grounded else MAX_TOTAL_TRIES
     notes, total, last_error = [], 0, "কোনো Gemini মডেল পাওয়া যায়নি"
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             for slot, key in pool:
-                if total >= MAX_TOTAL_TRIES:
+                if total >= budget:
                     break
                 headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
                 usable, tries = list(models), 0
-                while tries < TRIES_PER_KEY and usable and total < MAX_TOTAL_TRIES:
+                while tries < TRIES_PER_KEY and usable and total < budget:
                     model = usable[tries % len(usable)]
                     try:
                         response = await client.post(url_template.format(model=model), headers=headers, json=body)
@@ -245,7 +258,7 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                         await asyncio.sleep(0.4)
                         continue
                     return None, None, f"Gemini ত্রুটি {code} ({model})"
-                if tries > 0:  # this key failed every try of this round
+                if tries > 0 and not grounded:  # this key failed every try of this round
                     use = USAGE[slot]
                     use["streak"] += 1
                     if use["streak"] >= FAIL_STREAK_LIMIT:
