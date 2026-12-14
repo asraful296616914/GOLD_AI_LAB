@@ -97,6 +97,7 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
       card.appendChild(top);
       card.appendChild(el("div", "muted", "কল " + k.calls + " · সফল " + k.ok + " · ব্যর্থ " + k.failed
         + (k.last_at ? " · শেষ ব্যবহার " + new Date(k.last_at * 1000).toLocaleTimeString("bn-BD") : "")));
+      if (k.last_error && k.last_status !== 200) card.appendChild(el("div", "muted", "কারণ: " + k.last_error));
       $("list").appendChild(card);
     });
   }

@@ -21,7 +21,7 @@ BAD_KEY_COOLDOWN = 6 * 3600
 
 STATE = {"current": 1}
 USAGE = {
-    slot: {"calls": 0, "last_status": None, "last_at": None, "cooldown_until": 0.0}
+    slot: {"calls": 0, "last_status": None, "last_at": None, "cooldown_until": 0.0, "last_error": ""}
     for slot in range(1, len(ENV_NAMES) + 1)
 }
 
@@ -53,10 +53,11 @@ def _cooldown(slot, seconds):
     USAGE[slot]["cooldown_until"] = time.time() + seconds
 
 
-def record(slot, status_code):
+def record(slot, status_code, reason=""):
     USAGE[slot]["calls"] += 1
     USAGE[slot]["last_status"] = status_code
     USAGE[slot]["last_at"] = int(time.time())
+    USAGE[slot]["last_error"] = reason.strip()[:260] if status_code != 200 else ""
 
 
 USAGE_DDL = (
@@ -176,7 +177,7 @@ async def generate(body, models, url_template, timeout=60, role="main"):
                         if server_errors >= MAX_SERVER_ERRORS:
                             break
                         continue
-                    record(slot, response.status_code)
+                    record(slot, response.status_code, _why(response) if response.status_code != 200 else "")
                     await asyncio.to_thread(_save_usage, slot, response.status_code)
                     if response.status_code == 404:
                         last_error = f"{model}: মডেল নেই (404)"
@@ -280,6 +281,7 @@ async def admin_gemini(request: Request):
             "calls": row.get("calls", 0), "ok": row.get("ok", 0), "failed": row.get("failed", 0),
             "last_status": row.get("last_status"), "last_at": row.get("last_at"),
             "paused_for_seconds": max(0, int(USAGE[slot]["cooldown_until"] - now)),
+            "last_error": USAGE[slot].get("last_error", ""),
         })
     return {
         "day": _quota_day(), "total": len(keys),
