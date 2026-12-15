@@ -108,6 +108,20 @@ async function getJSON(url, opt) {
   if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }
+async function adminPost(url) {
+  // asks for ADMIN_KEY once; shares the saved key with /admin
+  let key = "";
+  try { key = localStorage.getItem("gi-admin-key") || ""; } catch (e) {}
+  if (!key) key = window.prompt("অ্যাডমিন কী (ADMIN_KEY) দিন") || "";
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ admin_key: key }) });
+  try {
+    if (r.status === 403) localStorage.removeItem("gi-admin-key");
+    else if (r.ok) localStorage.setItem("gi-admin-key", key);
+  } catch (e) {}
+  if (r.status === 403) throw new Error("অ্যাডমিন কী ভুল");
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
 async function load() {
   loadPaper();
   loadContext();
@@ -253,7 +267,7 @@ async function loadBacktest() {
   }
 }
 $("bt-run").addEventListener("click", async () => {
-  try { await getJSON("/api/ai/backtest/run?days=" + $("bt-days").value + "&tf=" + $("bt-tf").value, { method: "POST" }); } catch (e) {}
+  try { await adminPost("/api/ai/backtest/run?days=" + $("bt-days").value + "&tf=" + $("bt-tf").value); } catch (e) { $("bt-status").textContent = e.message; return; }
   loadBacktest();
 });
 $("bt-rr").addEventListener("change", () => { if (window.btResult) renderBacktest(window.btResult); });
@@ -429,7 +443,7 @@ $("tg-clear").addEventListener("click", async () => {
 $("run").addEventListener("click", async () => {
   const b = $("run"); b.disabled = true; $("msg").textContent = "AI বিশ্লেষণ চলছে...";
   try {
-    const res = await getJSON("/api/ai/run", { method: "POST" });
+    const res = await adminPost("/api/ai/run");
     $("msg").textContent = res.status === "cooldown" ? "কিছুক্ষণ পরে আবার চেষ্টা করুন (" + res.wait_seconds + " সেকেন্ড)"
       : res.status === "busy" ? "আগের রান চলছে"
       : res.status === "market_closed" ? "মার্কেট বন্ধ, নতুন সিগন্যাল তৈরি হয়নি (শেষ ক্যান্ডেল: " + fmtTime(res.last_candle) + ")"

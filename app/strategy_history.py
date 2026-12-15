@@ -9,9 +9,10 @@ import logging
 import os
 import time
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import text
 
+from app import gkeys
 from app.database import engine
 
 logger = logging.getLogger("gold-ai-lab.stats-history")
@@ -159,6 +160,7 @@ async def stats_history(strategy: str = Query("", max_length=80), source: str = 
 
 
 @router.post("/api/stats/snapshot")
-async def stats_snapshot_now():
+async def stats_snapshot_now(request: Request):
+    gkeys._check_admin(await gkeys._payload(request))
     saved = await run_snapshot()
     return {"saved_rows": saved, "state": STATE}

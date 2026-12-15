@@ -6,7 +6,7 @@ import asyncio
 import logging
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import text
 
@@ -117,6 +117,7 @@ DDL = [
     "CREATE INDEX IF NOT EXISTS ai_signals_track_idx ON ai_signals (track, id)",
     "ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS desk_closed_at BIGINT",
     "ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS desk_exit_price DOUBLE PRECISION",
+    "ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS exit_price DOUBLE PRECISION",
     "CREATE TABLE IF NOT EXISTS ai_briefs (id BIGSERIAL PRIMARY KEY, created_at BIGINT NOT NULL, data TEXT NOT NULL)",
 ]
 
@@ -292,7 +293,7 @@ async def resolve_open(m, symbol):
 
     now = int(time.time())
     for signal in open_rows:
-        outcome = None
+        outcome, exit_price = None, None
         for candle in candles:
             if candle["time"] <= signal["created_at"]:
                 continue
@@ -310,11 +311,16 @@ async def resolve_open(m, symbol):
                 break
         if outcome is None and now - signal["created_at"] > EXPIRE_SECONDS:
             outcome = "EXPIRED"
+            # price when the signal ran out: last M5 close inside its lifetime
+            end = signal["created_at"] + EXPIRE_SECONDS
+            inside = [c for c in candles if signal["created_at"] < c["time"] <= end - 300]
+            if inside and end - inside[-1]["time"] <= 900:
+                exit_price = inside[-1]["close"]
         if outcome:
             await asyncio.to_thread(
                 db_exec,
-                "UPDATE ai_signals SET status=:status, closed_at=:closed WHERE id=:id",
-                {"status": outcome, "closed": now, "id": signal["id"]},
+                "UPDATE ai_signals SET status=:status, closed_at=:closed, exit_price=:exit WHERE id=:id",
+                {"status": outcome, "closed": now, "exit": exit_price, "id": signal["id"]},
             )
             if signal.get("track") == "MAIN" and not signal.get("desk_closed_at"):
                 asyncio.create_task(notify.notify_result(signal, outcome))
@@ -1047,7 +1053,8 @@ def ai_status():
 
 
 @router.post("/api/ai/run")
-async def ai_run():
+async def ai_run(request: Request):
+    gkeys._check_admin(await gkeys._payload(request))
     return await run_cycle()
 
 
@@ -1098,6 +1105,7 @@ async def ai_paper(track: str = Query("MAIN")):
     risk_amount = PAPER_START_BALANCE * PAPER_RISK_PCT / 100
     closed = []
     open_trades = []
+    unpriced = 0  # expired trades saved before exit prices were stored
 
     for s in rows:
         risk_unit = abs(s["entry"] - s["stop_loss"])
@@ -1115,8 +1123,14 @@ async def ai_paper(track: str = Query("MAIN")):
             pnl = risk_amount * rr
         elif s["status"] == "LOSS":
             pnl = -risk_amount
+        elif s.get("exit_price") is not None and risk_unit:
+            side = 1 if s["direction"] == "BUY" else -1
+            pnl = risk_amount * (s["exit_price"] - s["entry"]) * side / risk_unit
         else:
             pnl = 0.0
+            unpriced += 1
+        if risk_unit:
+            pnl -= risk_amount * backtest.SPREAD / risk_unit  # same spread cost as the backtest
         closed.append({
             "id": s["id"], "strategy": s["strategy"], "direction": s["direction"],
             "status": s["status"], "pnl": round(pnl, 2), "entry": s["entry"],
@@ -1154,6 +1168,8 @@ async def ai_paper(track: str = Query("MAIN")):
         "win_rate": round(wins / decided * 100, 1) if decided else None,
         "max_drawdown_pct": round(max_dd, 2),
         "closed_count": len(closed),
+        "spread": backtest.SPREAD,
+        "expired_unpriced": unpriced,
         "open_count": len(open_trades),
         "open_trades": open_trades,
         "recent_closed": closed[-8:][::-1],

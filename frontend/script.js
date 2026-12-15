@@ -1194,6 +1194,21 @@ async function loadGeminiResearch() {
     }
 }
 
+async function adminPost(url) {
+  // asks for ADMIN_KEY once; shares the saved key with /admin
+  let key = "";
+  try { key = localStorage.getItem("gi-admin-key") || ""; } catch (e) {}
+  if (!key) key = window.prompt("অ্যাডমিন কী (ADMIN_KEY) দিন") || "";
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ admin_key: key }) });
+  try {
+    if (r.status === 403) localStorage.removeItem("gi-admin-key");
+    else if (r.ok) localStorage.setItem("gi-admin-key", key);
+  } catch (e) {}
+  if (r.status === 403) throw new Error("অ্যাডমিন কী ভুল");
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+
 async function runGeminiResearch() {
     const button = document.getElementById("ai-gemini-run");
     const meta = document.getElementById("ai-gemini-meta");
@@ -1201,9 +1216,7 @@ async function runGeminiResearch() {
 
     let message = "";
     try {
-        const response = await fetch(`${AI_BASE}/api/ai/run`, { method: "POST" });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const result = await response.json();
+        const result = await adminPost(`${AI_BASE}/api/ai/run`);
         if (result.status === "cooldown") message = `wait ${result.wait_seconds}s`;
         else if (result.status === "busy") message = "previous run in progress";
         else if (result.status === "market_closed") message = "market closed, no new signal";

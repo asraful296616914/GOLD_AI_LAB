@@ -5,8 +5,9 @@ import bisect
 import asyncio
 import logging
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 
+from app import gkeys
 from app import filters
 
 logger = logging.getLogger("gold-ai-lab.backtest")
@@ -453,7 +454,8 @@ async def auto_loop(tfs):
 
 
 @router.post("/api/ai/backtest/run")
-async def backtest_run(days: int = Query(90, ge=10, le=180), tf: str = Query("15")):
+async def backtest_run(request: Request, days: int = Query(90, ge=10, le=180), tf: str = Query("15")):
+    gkeys._check_admin(await gkeys._payload(request))
     if STATE["status"] == "running":
         return {"status": "running"}
     if tf not in TF_CONFIG:
