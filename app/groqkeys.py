@@ -19,13 +19,22 @@ MODELS = [m.strip() for m in os.getenv(
 MAX_TRIES = 8
 BENCH = {}  # slot or (slot, model) -> unix time until which it is skipped
 USAGE = {}  # slot -> counts since the last restart
+PLAIN = set()  # models that answered only when sent without the optional settings
 
 
-def _record(slot, code, ok):
+def _record(slot, code, ok, detail=""):
     use = USAGE.setdefault(slot, {"calls": 0, "ok": 0, "failed": 0, "last_status": None, "last_at": None})
     use["calls"] += 1
     use["ok" if ok else "failed"] += 1
-    use["last_status"], use["last_at"] = code, int(time.time())
+    use["last_status"], use["last_at"], use["last_error"] = code, int(time.time()), "" if ok else detail
+
+
+def _detail(response):
+    """Groq's own error message, so the admin panel can show why a call failed."""
+    try:
+        return str(response.json()["error"]["message"])[:200]
+    except (ValueError, KeyError, TypeError):
+        return response.text[:200]
 
 
 def status():
@@ -36,6 +45,7 @@ def status():
         rows.append({
             "slot": slot, "hint": key[-4:], "calls": use.get("calls", 0), "ok": use.get("ok", 0),
             "failed": use.get("failed", 0), "last_status": use.get("last_status"), "last_at": use.get("last_at"),
+            "last_error": use.get("last_error", ""),
             "rejected": BENCH.get(slot, 0) > now,
             "resting_models": [m for m in MODELS if BENCH.get((slot, m), 0) > now],
         })
@@ -97,10 +107,21 @@ async def generate(body, timeout=45, max_tokens=None, models=None):
                     payload["max_completion_tokens"] = max_tokens
                 if "gpt-oss" in model:
                     payload["reasoning_effort"] = "low"
+                if model in PLAIN:
+                    payload = {"model": model, "messages": payload["messages"]}
+                headers = {"Authorization": f"Bearer {key}"}
                 try:
-                    response = await client.post(URL, headers={"Authorization": f"Bearer {key}"}, json=payload)
+                    response = await client.post(URL, headers=headers, json=payload)
                     code = response.status_code
-                    _record(slot, code, code == 200)
+                    detail = _detail(response) if code != 200 else ""
+                    if code == 400 and model not in PLAIN:
+                        # an optional setting may be refused: try once with only the model and the messages
+                        retry = await client.post(URL, headers=headers, json={"model": model, "messages": payload["messages"]})
+                        if retry.status_code == 200:
+                            logger.warning("Groq %s refused its settings (%s); using plain requests", model, detail)
+                            PLAIN.add(model)
+                            response, code, detail = retry, 200, ""
+                    _record(slot, code, code == 200, detail)
                     if code == 200:
                         answer = response.json()["choices"][0]["message"]["content"] or ""
                         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
@@ -111,7 +132,7 @@ async def generate(body, timeout=45, max_tokens=None, models=None):
                 except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
                     last = f"{model}: {type(error).__name__}"
                     continue
-                last = f"Groq {model}: ত্রুটি {code}"
+                last = f"Groq {model}: ত্রুটি {code} {detail}".strip()
                 if code in (401, 403):
                     BENCH[slot] = now + 86400
                 elif code == 429:
