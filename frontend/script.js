@@ -1,3 +1,17 @@
+// Chart times in Bangladesh time (the chart library shows UTC by default)
+const CHART_TZ = { timeZone: "Asia/Dhaka", hour12: false };
+function chartLocalTime(t) {
+    return typeof t === "number" ? new Date(t * 1000).toLocaleString("en-GB", { ...CHART_TZ, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+}
+function chartLocalTick(t, type) {
+    if (typeof t !== "number") return null;
+    const d = new Date(t * 1000);
+    if (type === 0) return d.toLocaleString("en-GB", { timeZone: "Asia/Dhaka", year: "numeric" });
+    if (type === 1) return d.toLocaleString("en-GB", { timeZone: "Asia/Dhaka", month: "short" });
+    if (type === 2) return d.toLocaleString("en-GB", { timeZone: "Asia/Dhaka", day: "numeric" });
+    return d.toLocaleString("en-GB", { ...CHART_TZ, hour: "2-digit", minute: "2-digit" });
+}
+
 const API_BASE = "";
 
 const TABLE_NAMES = [
@@ -161,6 +175,7 @@ function initializeChart() {
     }
 
     marketChart = LightweightCharts.createChart(container, {
+        localization: { timeFormatter: chartLocalTime },
         width: container.clientWidth,
         height: container.clientHeight,
 
@@ -184,6 +199,7 @@ function initializeChart() {
         timeScale: {
             borderColor: "#26364d",
             timeVisible: true,
+            tickMarkFormatter: chartLocalTick,
             secondsVisible: false,
             rightOffset: 8,
             barSpacing: 7,

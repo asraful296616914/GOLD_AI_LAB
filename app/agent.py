@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 
@@ -19,6 +20,8 @@ MAX_TURN_CHARS = 3000
 GROQ_HISTORY = 6
 GROQ_TURN_CHARS = 900
 GROQ_MAX_TOKENS = 1500
+# chat uses the fast models only (the thinking-heavy Qwen model is for background work)
+CHAT_MODELS = [m.strip() for m in os.getenv("GROQ_CHAT_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b").split(",") if m.strip()]
 
 # (label, internal GET path, max characters kept). All data comes from the site's own endpoints.
 SOURCES = (
@@ -128,14 +131,19 @@ async def admin_chat(request: Request):
     history = payload.get("history")
     data, model, error = None, None, None
     # 1) Groq answers from the stored site data. Bigger data can pass the Groq per-minute token cap: retry smaller.
+    timing = {}
     for scale in (0.7, 0.35):
+        t0 = time.time()
         context = await site_context(request, scale)
+        timing["data"] = round(time.time() - t0, 1)
         body = {
             "systemInstruction": {"parts": [{"text": SYSTEM + "\n\nSITE DATA:\n" + context}]},
             "contents": _contents(history, message, GROQ_HISTORY, GROQ_TURN_CHARS),
             "generationConfig": {"temperature": 0.4},
         }
-        data, model, error = await groqkeys.generate(body, timeout=60, max_tokens=GROQ_MAX_TOKENS)
+        t0 = time.time()
+        data, model, error = await groqkeys.generate(body, timeout=40, max_tokens=GROQ_MAX_TOKENS, models=CHAT_MODELS)
+        timing["ai"] = round(time.time() - t0, 1)
         if data:
             break
     # 2) Backup: Gemini without search, from the same stored data (only when Groq could not answer).
@@ -158,4 +166,6 @@ async def admin_chat(request: Request):
         raise HTTPException(status_code=502, detail="AI উত্তর পড়া যায়নি")
     if not text:
         raise HTTPException(status_code=502, detail="AI ফাঁকা উত্তর দিয়েছে, আবার চেষ্টা করুন")
-    return {"reply": text, "model": model, "searched": False, "seconds": round(time.time() - started, 1)}
+    seconds = round(time.time() - started, 1)
+    logger.info("admin chat: %s total %ss (data %ss, ai %ss)", model, seconds, timing.get("data"), timing.get("ai"))
+    return {"reply": text, "model": model, "searched": False, "seconds": seconds, "timing": timing}

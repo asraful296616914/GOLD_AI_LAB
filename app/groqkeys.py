@@ -73,7 +73,7 @@ def _wait(response):
         return 60.0
 
 
-async def generate(body, timeout=45, max_tokens=None):
+async def generate(body, timeout=45, max_tokens=None, models=None):
     """Returns (data shaped like a Gemini reply, model, error)."""
     keys = _keys()
     if not keys or body.get("tools"):
@@ -81,7 +81,7 @@ async def generate(body, timeout=45, max_tokens=None):
     config = body.get("generationConfig", {})
     tries, last = 0, "সব Groq কী বিরতিতে আছে"
     async with httpx.AsyncClient(timeout=timeout) as client:
-        for model in MODELS:
+        for model in (models or MODELS):
             for slot, key in keys:
                 now = time.time()
                 if BENCH.get(slot, 0) > now or BENCH.get((slot, model), 0) > now:
