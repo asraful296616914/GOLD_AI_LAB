@@ -125,12 +125,10 @@ async def admin_chat(request: Request):
     if not message:
         raise HTTPException(status_code=400, detail="প্রশ্ন লিখুন")
 
-    from app import signals as sg
-
     started = time.time()
     history = payload.get("history")
-    data, model, error, fallback = None, None, None, None
-    # 1) Groq answers from the stored site data. Bigger data can pass the Groq per-minute token cap: retry smaller.
+    data, model, error = None, None, None
+    # Only Groq answers the chat (no Gemini backup), from the stored site data. Bigger data can pass the Groq per-minute token cap: retry smaller.
     timing = {}
     for scale in (0.7, 0.35):
         t0 = time.time()
@@ -146,21 +144,8 @@ async def admin_chat(request: Request):
         timing["ai"] = round(time.time() - t0, 1)
         if data:
             break
-    # 2) Backup: Gemini without search, from the same stored data (only when Groq could not answer).
     if not data:
-        context = await site_context(request, 2.0)
-        body = {
-            "systemInstruction": {"parts": [{"text": SYSTEM + "\n\nSITE DATA:\n" + context}]},
-            "contents": _contents(history, message),
-            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048},
-        }
-        data, model, gemini_error = await gkeys._gemini_generate(body, sg.gemini_candidates(), sg.GEMINI_URL, timeout=25, max_seconds=25)
-        fallback = f"Groq ব্যর্থ: {error}"[:240]
-        error = f"Groq: {error} | Gemini: {gemini_error}"
-        if data:
-            sg.STATE["gemini_model"] = model
-    if not data:
-        raise HTTPException(status_code=502, detail=error or "AI উত্তর দেয়নি")
+        raise HTTPException(status_code=502, detail=f"Groq উত্তর দেয়নি: {error}" if error else "Groq উত্তর দেয়নি")
     try:
         text, _ = _reply_text(data)
     except (KeyError, IndexError, TypeError):
@@ -169,4 +154,4 @@ async def admin_chat(request: Request):
         raise HTTPException(status_code=502, detail="AI ফাঁকা উত্তর দিয়েছে, আবার চেষ্টা করুন")
     seconds = round(time.time() - started, 1)
     logger.info("admin chat: %s total %ss (data %ss, ai %ss)", model, seconds, timing.get("data"), timing.get("ai"))
-    return {"reply": text, "model": model, "searched": False, "seconds": seconds, "timing": timing, "fallback": fallback}
+    return {"reply": text, "model": model, "searched": False, "seconds": seconds, "timing": timing}

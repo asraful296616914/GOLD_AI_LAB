@@ -167,7 +167,7 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
       .then(function (x) {
         if (x.r.status === 403) { out(x.d.detail); return; }
         if (!x.r.ok) { wait.textContent = "সমস্যা: " + (x.d.detail || "উত্তর আনা যায়নি"); return; }
-        wait.textContent = x.d.reply + "\n\n— " + String(x.d.model || "").replace("openai/", "") + " · " + x.d.seconds + " সেকেন্ড (তথ্য " + ((x.d.timing || {}).data || 0) + " + AI " + ((x.d.timing || {}).ai || 0) + ")" + (x.d.fallback ? "\n⚠ " + x.d.fallback : "");
+        wait.textContent = x.d.reply + "\n\n— " + String(x.d.model || "").replace("openai/", "") + " · " + x.d.seconds + " সেকেন্ড (তথ্য " + ((x.d.timing || {}).data || 0) + " + AI " + ((x.d.timing || {}).ai || 0) + ")";
         history.push({ role: "user", text: text }, { role: "model", text: x.d.reply });
       })
       .catch(function () { wait.textContent = "সার্ভারের সাথে সংযোগ হয়নি, আবার চেষ্টা করুন"; })
