@@ -129,7 +129,7 @@ async def admin_chat(request: Request):
 
     started = time.time()
     history = payload.get("history")
-    data, model, error = None, None, None
+    data, model, error, fallback = None, None, None, None
     # 1) Groq answers from the stored site data. Bigger data can pass the Groq per-minute token cap: retry smaller.
     timing = {}
     for scale in (0.7, 0.35):
@@ -154,7 +154,8 @@ async def admin_chat(request: Request):
             "contents": _contents(history, message),
             "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048},
         }
-        data, model, gemini_error = await gkeys._gemini_generate(body, sg.gemini_candidates(), sg.GEMINI_URL, timeout=80)
+        data, model, gemini_error = await gkeys._gemini_generate(body, sg.gemini_candidates(), sg.GEMINI_URL, timeout=25, max_seconds=25)
+        fallback = f"Groq ব্যর্থ: {error}"[:240]
         error = f"Groq: {error} | Gemini: {gemini_error}"
         if data:
             sg.STATE["gemini_model"] = model
@@ -168,4 +169,4 @@ async def admin_chat(request: Request):
         raise HTTPException(status_code=502, detail="AI ফাঁকা উত্তর দিয়েছে, আবার চেষ্টা করুন")
     seconds = round(time.time() - started, 1)
     logger.info("admin chat: %s total %ss (data %ss, ai %ss)", model, seconds, timing.get("data"), timing.get("ai"))
-    return {"reply": text, "model": model, "searched": False, "seconds": seconds, "timing": timing}
+    return {"reply": text, "model": model, "searched": False, "seconds": seconds, "timing": timing, "fallback": fallback}

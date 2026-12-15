@@ -195,9 +195,9 @@ def _bad_key(response):
 
 
 
-async def generate(body, models, url_template, timeout=60, role="main"):
+async def generate(body, models, url_template, timeout=60, role="main", max_seconds=None):
     """Gemini first; if it fails, Groq (only for requests without Google Search)."""
-    data, model, error = await _gemini_generate(body, models, url_template, timeout, role)
+    data, model, error = await _gemini_generate(body, models, url_template, timeout, role, max_seconds)
     if data or body.get("tools"):
         return data, model, error
     backup, backup_model, backup_error = await groqkeys.generate(body, timeout)
@@ -206,7 +206,7 @@ async def generate(body, models, url_template, timeout=60, role="main"):
     return None, None, error
 
 
-async def _gemini_generate(body, models, url_template, timeout=60, role="main"):
+async def _gemini_generate(body, models, url_template, timeout=60, role="main", max_seconds=None):
     """Call Gemini with key rotation (role is kept only for old callers).
 
     Returns (data, model, error). See the rules at the top of this file.
@@ -222,7 +222,7 @@ async def _gemini_generate(body, models, url_template, timeout=60, role="main"):
     # Google Search grounding has its own quota, so its rests are kept apart from normal calls.
     grounded = bool(body.get("tools"))
     notes, errors, last_error = [], 0, "সব Gemini কী বিশ্রামে (429), সময় হলে নিজে থেকে ফিরবে"
-    missing, deadline = set(), time.time() + MAX_SECONDS
+    missing, deadline = set(), time.time() + (max_seconds or MAX_SECONDS)
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             for slot, key in pool:

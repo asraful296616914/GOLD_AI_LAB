@@ -13,7 +13,7 @@ import httpx
 logger = logging.getLogger("gold-ai-lab.groq")
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
-ENV_NAMES = ("GROQ_API_KEY",) + tuple(f"GROQ_API_KEY_{i}" for i in range(2, 10))  # 9 keys
+ENV_NAMES = ("GROQ_API_KEY", "GROQ_API_KEY_1") + tuple(f"GROQ_API_KEY_{i}" for i in range(2, 10))  # up to 9 keys
 MODELS = [m.strip() for m in os.getenv(
     "GROQ_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",") if m.strip()]
 MAX_TRIES = 8
@@ -77,7 +77,7 @@ async def generate(body, timeout=45, max_tokens=None, models=None):
     """Returns (data shaped like a Gemini reply, model, error)."""
     keys = _keys()
     if not keys or body.get("tools"):
-        return None, None, "Groq ব্যবহার করা যায়নি"
+        return None, None, "Groq কী পাওয়া যায়নি (Railway-তে GROQ_API_KEY সেট আছে কিনা দেখুন)" if not keys else "Groq ব্যবহার করা যায়নি"
     config = body.get("generationConfig", {})
     tries, last = 0, "সব Groq কী বিরতিতে আছে"
     async with httpx.AsyncClient(timeout=timeout) as client:
