@@ -16,7 +16,8 @@ URL = "https://api.groq.com/openai/v1/chat/completions"
 ENV_NAMES = ("GROQ_API_KEY", "GROQ_API_KEY_1") + tuple(f"GROQ_API_KEY_{i}" for i in range(2, 10))  # up to 9 keys
 MODELS = [m.strip() for m in os.getenv(
     "GROQ_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",") if m.strip()]
-MAX_TRIES = 8
+MAX_TRIES = 14  # enough to go through all 9 keys, even when some are refused
+BLOCKED = ("restrict", "suspend", "disabled", "deactivat")  # Groq words for a blocked account
 BENCH = {}  # slot or (slot, model) -> unix time until which it is skipped
 USAGE = {}  # slot -> counts since the last restart
 PLAIN = set()  # models that answered only when sent without the optional settings
@@ -114,7 +115,8 @@ async def generate(body, timeout=45, max_tokens=None, models=None):
                     response = await client.post(URL, headers=headers, json=payload)
                     code = response.status_code
                     detail = _detail(response) if code != 200 else ""
-                    if code == 400 and model not in PLAIN:
+                    blocked = code in (400, 401, 403) and any(w in detail.lower() for w in BLOCKED)
+                    if code == 400 and model not in PLAIN and not blocked:
                         # an optional setting may be refused: try once with only the model and the messages
                         retry = await client.post(URL, headers=headers, json={"model": model, "messages": payload["messages"]})
                         if retry.status_code == 200:
@@ -133,8 +135,8 @@ async def generate(body, timeout=45, max_tokens=None, models=None):
                     last = f"{model}: {type(error).__name__}"
                     continue
                 last = f"Groq {model}: ত্রুটি {code} {detail}".strip()
-                if code in (401, 403):
-                    BENCH[slot] = now + 86400
+                if code in (401, 403) or blocked:
+                    BENCH[slot] = now + 86400  # this key/account is refused: skip it today, go on with the next key
                 elif code == 429:
                     BENCH[(slot, model)] = now + _wait(response)
                 elif code < 500:
