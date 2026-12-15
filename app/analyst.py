@@ -131,7 +131,7 @@ def _txt(value, limit):
 
 
 def normalize_brief(parsed, now, grounded, model):
-    events, recent, headlines = [], [], []
+    events, recent, headlines, levels = [], [], [], []
     if grounded:
         for event in (parsed.get("events") or [])[:10]:
             if not isinstance(event, dict):
@@ -157,6 +157,7 @@ def normalize_brief(parsed, now, grounded, model):
                 "consensus": _txt(event.get("consensus"), 40), "reaction": _txt(event.get("reaction_bn"), 260),
             })
         headlines = [str(h)[:160] for h in (parsed.get("headlines") or [])[:5]]
+        levels = [str(m)[:140] for m in (parsed.get("market_levels") or [])[:6] if str(m).strip()]
         events.sort(key=lambda e: e["time"])
         recent.sort(key=lambda e: e["time"], reverse=True)
     sentiment = str(parsed.get("sentiment", "NEUTRAL")).upper()
@@ -174,8 +175,8 @@ def normalize_brief(parsed, now, grounded, model):
         if isinstance(item, dict) and (item.get("if_bn") or item.get("then_bn")):
             scenarios.append({"if": _txt(item.get("if_bn"), 160), "then": _txt(item.get("then_bn"), 220)})
     return {
-        "sentiment": sentiment, "summary": summary, "events": events, "recent_events": recent,
-        "headlines": headlines, "grounded": grounded, "model": model, "generated_at": now,
+        "sentiment": sentiment, "summary": summary, "market_levels": levels, "headlines": headlines,
+        "events": events, "recent_events": recent, "grounded": grounded, "model": model, "generated_at": now,
         "outlook": {"bias": bias, "text": _txt(raw_outlook.get("next_hours_bn"), 500), "scenarios": scenarios},
     }
 
@@ -236,7 +237,7 @@ async def news_history(limit=20):
     past = sorted((i for i in items.values() if i["time"] <= now), key=lambda i: i["time"], reverse=True)[:40]
     slim = [
         {"generated_at": b.get("generated_at"), "sentiment": b.get("sentiment"), "summary": b.get("summary"),
-         "headlines": b.get("headlines") or [], "outlook": b.get("outlook"), "grounded": b.get("grounded")}
+         "headlines": b.get("headlines") or [], "market_levels": b.get("market_levels") or [], "outlook": b.get("outlook"), "grounded": b.get("grounded")}
         for b in briefs
     ]
     return {"briefs": slim, "events": past}
@@ -293,6 +294,7 @@ async def get_brief(force=False, now=None):
         "expectation of how gold would likely react if the result comes above or below consensus (a scenario, not a certainty); "
         "(2) events RELEASED in the last 24 hours with the actual result versus consensus and how gold reacted; "
         "(3) the 3-5 latest headlines moving gold (Fed rate expectations, US dollar, bond yields, geopolitics, central bank buying); "
+        "(3b) current levels and the latest move of oil (Brent), the US dollar index, US 10-year yield, silver and the S&P 500, with the time or source; "
         "(4) an outlook for gold over the next 4-24 hours with 2-3 if-then scenarios, based only on the verified information. "
         "Never invent anything: if you cannot verify an item, leave it out and use empty arrays or empty strings. "
         'Return ONLY a JSON object: {"sentiment": "BULLISH|BEARISH|NEUTRAL", '
@@ -302,6 +304,7 @@ async def get_brief(force=False, now=None):
         '"recent_events": [{"time_utc": "YYYY-MM-DDTHH:MM", "name": "...", "actual": "", "consensus": "", '
         '"reaction_bn": "1-2 short Bengali sentences"}], '
         '"headlines": ["short English headline (source)"], '
+        '"market_levels": ["Brent oil: $00.0 (+0.0%) (source, time)"], '
         '"outlook": {"bias": "BULLISH|BEARISH|NEUTRAL|RANGE", "next_hours_bn": "2-3 short Bengali sentences", '
         '"scenarios": [{"if_bn": "...", "then_bn": "..."}]}}. Educational context, not financial advice.'
     )
@@ -360,6 +363,7 @@ def brief_for_prompt(brief, now=None):
             for e in brief["events"] if e["time"] > now - 1800
         ][:6],
         "headlines": brief["headlines"][:4],
+        "market_levels": brief.get("market_levels", [])[:6],
     }
 
 

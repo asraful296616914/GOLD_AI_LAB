@@ -73,7 +73,7 @@ def _wait(response):
         return 60.0
 
 
-async def generate(body, timeout=45):
+async def generate(body, timeout=45, max_tokens=None):
     """Returns (data shaped like a Gemini reply, model, error)."""
     keys = _keys()
     if not keys or body.get("tools"):
@@ -93,6 +93,8 @@ async def generate(body, timeout=45):
                            "temperature": config.get("temperature", 0.3)}
                 if config.get("responseMimeType") == "application/json":
                     payload["response_format"] = {"type": "json_object"}
+                if max_tokens:
+                    payload["max_completion_tokens"] = max_tokens
                 if "gpt-oss" in model:
                     payload["reasoning_effort"] = "low"
                 try:
