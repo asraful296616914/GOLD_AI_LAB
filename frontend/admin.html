@@ -21,7 +21,7 @@ button.alt{background:#111b2b;color:#e8eef8;margin-bottom:8px}
 .row{display:flex;justify-content:space-between;gap:8px;align-items:center}
 .ok{color:#35d69a}.bad{color:#ff6b75}.warn{color:#e6b95f}
 textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;padding:12px;background:#0b111c;color:#e8eef8;resize:none;margin-bottom:8px}
-.tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.tabs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px}
 .tabs button{margin:0;background:#111b2b;color:#e8eef8}
 .tabs button.on{background:#e6b95f;color:#0b111c}
 .msgs{display:flex;flex-direction:column;gap:8px;min-height:180px;max-height:58vh;overflow-y:auto;margin-bottom:10px}
@@ -45,6 +45,7 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
   <div class="tabs">
     <button type="button" id="tab-keys-btn" class="on">Gemini API কী</button>
     <button type="button" id="tab-chat-btn">AI এজেন্ট চ্যাট</button>
+    <button type="button" id="tab-news-btn">নিউজ সিগন্যাল কী</button>
   </div>
   <div id="tab-keys">
   <div class="sum">
@@ -64,6 +65,15 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
     <textarea id="q" rows="2" placeholder="আপনার প্রশ্ন লিখুন..."></textarea>
     <button id="send" type="button">পাঠান</button>
     <button class="alt" id="clear" type="button" style="margin-top:8px">চ্যাট মুছুন</button>
+  </div>
+  <div id="tab-news" hidden>
+    <div class="card muted">নিউজ সিগন্যালের (CPI, NFP, Core PCE, GDP ইত্যাদি) আলাদা Gemini এপিআই কী। কী সেভ করলে শুধু নিউজ সিগন্যাল এটা ব্যবহার করবে, সাইটের আর কোনো অংশ এটা ছোঁবে না, আর নিউজ সিগন্যালও অন্য কী নেবে না। কী না থাকলে আগের মতো শেয়ার্ড কী চলবে।</div>
+    <div class="card" id="news-state"></div>
+    <input id="news-key" type="password" autocomplete="off" placeholder="Gemini API কী (AIza...)">
+    <button id="news-save" type="button" style="margin-bottom:8px">কী সেভ করুন</button>
+    <button class="alt" id="news-test" type="button">কী পরীক্ষা করুন</button>
+    <button class="alt" id="news-clear" type="button">কী মুছুন</button>
+    <div id="news-msg" class="muted"></div>
   </div>
   <button class="alt" id="logout" type="button">লগ আউট</button>
 </div>
@@ -148,9 +158,11 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
   var history = [], busy = false;
   var CHIPS = ["আজকের মার্কেট কেমন?", "বটের সিগন্যাল ও উইন রেট কেমন?", "আজকের গুরুত্বপূর্ণ নিউজ কী কী?", "কোন স্ট্র্যাটেজি সবচেয়ে ভালো চলছে?"];
   function tab(name) {
-    var chat = name === "chat";
-    $("tab-keys").hidden = chat; $("tab-chat").hidden = !chat;
-    $("tab-keys-btn").className = chat ? "" : "on"; $("tab-chat-btn").className = chat ? "on" : "";
+    ["keys", "chat", "news"].forEach(function (n) {
+      $("tab-" + n).hidden = n !== name;
+      $("tab-" + n + "-btn").className = n === name ? "on" : "";
+    });
+    if (name === "news") loadNews();
   }
   function bubble(cls, text) {
     var m = el("div", "m " + cls, text); $("msgs").appendChild(m); $("msgs").scrollTop = $("msgs").scrollHeight; return m;
@@ -176,6 +188,48 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
   CHIPS.forEach(function (t) { var b = el("button", "", t); b.type = "button"; b.addEventListener("click", function () { ask(t); }); $("chips").appendChild(b); });
   $("tab-keys-btn").addEventListener("click", function () { tab("keys"); });
   $("tab-chat-btn").addEventListener("click", function () { tab("chat"); });
+  $("tab-news-btn").addEventListener("click", function () { tab("news"); });
+
+  // ---- news-signal API key
+  function newsPost(path, extra) {
+    var body = { admin_key: key };
+    Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
+    return fetch("/api/admin/prenews-key" + path, { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (d) { return { r: r, d: d }; }); });
+  }
+  function drawNews(d) {
+    var box = $("news-state"), top = el("div", "row");
+    box.textContent = "";
+    top.appendChild(el("b", "", d.configured ? "আলাদা কী · …" + d.hint : "আলাদা কী নেই"));
+    top.appendChild(el("span", d.configured ? "ok" : "warn", d.configured ? "শুধু নিউজ সিগন্যালে চলছে" : "শেয়ার্ড কী চলছে"));
+    box.appendChild(top);
+    box.appendChild(el("div", "muted", "কল " + d.calls + " · সফল " + d.ok + " · ব্যর্থ " + d.failed
+      + (d.last_at ? " · শেষ ব্যবহার " + new Date(d.last_at * 1000).toLocaleTimeString("bn-BD") : "") + " (শেষ রিস্টার্ট/সেভের পরের হিসাব)"));
+    if (d.last_error) box.appendChild(el("div", "muted", "ত্রুটি: " + d.last_error));
+  }
+  function newsDone(x, okText) {
+    if (x.r.status === 403) return out(x.d.detail);
+    if (!x.r.ok) { $("news-msg").textContent = x.d.detail || "কাজ হয়নি"; return; }
+    if (okText) $("news-msg").textContent = okText;
+    if (x.d.configured !== undefined) drawNews(x.d);
+  }
+  function newsFail() { $("news-msg").textContent = "সার্ভারের সাথে সংযোগ হয়নি, আবার চেষ্টা করুন"; }
+  function loadNews() { newsPost("").then(function (x) { newsDone(x); }).catch(newsFail); }
+  $("news-save").addEventListener("click", function () {
+    var v = $("news-key").value.trim();
+    if (!v) { $("news-msg").textContent = "আগে কী লিখুন"; return; }
+    newsPost("/save", { api_key: v }).then(function (x) { if (x.r.ok) $("news-key").value = ""; newsDone(x, "কী সেভ হয়েছে ✅"); }).catch(newsFail);
+  });
+  $("news-clear").addEventListener("click", function () { newsPost("/clear").then(function (x) { newsDone(x, "আলাদা কী মোছা হয়েছে"); }).catch(newsFail); });
+  $("news-test").addEventListener("click", function () {
+    $("news-msg").textContent = "পরীক্ষা চলছে...";
+    newsPost("/test").then(function (x) {
+      if (x.r.status === 403) return out(x.d.detail);
+      if (!x.r.ok) { $("news-msg").textContent = x.d.detail || "কাজ হয়নি"; return; }
+      $("news-msg").textContent = x.d.ok ? "✅ কী ঠিক আছে (" + x.d.model + ")" : "❌ " + x.d.error;
+      loadNews();
+    }).catch(newsFail);
+  });
   $("send").addEventListener("click", function () { ask($("q").value); });
   $("q").addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask($("q").value); } });
   $("clear").addEventListener("click", function () { history = []; $("msgs").textContent = ""; });
