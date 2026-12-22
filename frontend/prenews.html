@@ -31,7 +31,7 @@ async function load(){
     const done=new Set(d.signals.map(x=>x.time));
     d.next.forEach(x=>{const a=add(n,'article','');add(a,'b',x.title);add(a,'p',when(x.time));
       add(a,'small',done.has(x.time)?'✅ প্রেডিকশন প্রকাশ হয়েছে':'⏳ প্রেডিকশন চলছে — নিউজের ৩০-৬০ মিনিট আগে প্রকাশ হবে')});
-    if(!d.next.length) add(n,'article','ক্যালেন্ডারে এখন CPI/PPI/NFP নেই। পরের PPI: ১৫ ডিসেম্বর, সন্ধ্যা ৭:৩০ (বাংলাদেশ সময়)।');
+    if(!d.next.length) add(n,'article','ক্যালেন্ডারে এখন কোনো হাই-ইমপ্যাক্ট USD নিউজ নেই।');
     if(d.total) add(s,'p',`Win rate: ${Math.round(d.wins/d.total*100)}% (${d.wins}/${d.total})`);
     d.signals.forEach(x=>{const a=add(s,'article','');
       add(a,'b',`গোল্ড ${x.direction==='UP'?'⬆ আপ':x.direction==='DOWN'?'⬇ ডাউন':'⏸ No Trade'} · ${x.confidence}%`,x.direction==='UP'?'up':x.direction==='DOWN'?'down':'');
@@ -39,6 +39,5 @@ async function load(){
     if(!d.signals.length) add(s,'article','প্রথম প্রেডিকশন পরের নিউজের আগে আসবে।');
   }catch(e){$('next').textContent='ডেটা আনা যায়নি'}
 }
-if(Date.now()>Date.parse('2026-12-15T13:30:00Z')) setTimeout(()=>{document.querySelectorAll('#next article').forEach(a=>{if(a.textContent.includes('পরের PPI')) a.textContent='ক্যালেন্ডারে এখন CPI/PPI/NFP নেই।'})},2000);
 load();setInterval(load,60000);
 </script></body></html>
