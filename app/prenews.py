@@ -31,7 +31,7 @@ def upcoming(now):
 # Saved from the admin panel. When set, the news signal uses ONLY this key: no other part of the app reads it,
 # and the news signal never touches the shared GEMINI_API_KEY pool. When not set, the shared pool is used as before.
 KEY_NAME = "prenews_gemini_key"
-KEY_RE = re.compile(r"^AIza[0-9A-Za-z_-]{30,60}$")
+KEY_RE = re.compile(r"^[\x21-\x7e]{20,200}$")  # printable, no spaces; real validity is checked by the test button
 SETTINGS_DDL = "CREATE TABLE IF NOT EXISTS ai_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 KEY_STATS = {"calls": 0, "ok": 0, "failed": 0, "last_status": None, "last_at": None, "last_error": ""}
 KEY_TEST = {"at": 0.0}
@@ -254,7 +254,7 @@ async def prenews_key_save(request: Request):
     gkeys._check_admin(payload)
     key = str(payload.get("api_key", "")).strip()
     if not KEY_RE.match(key):
-        raise HTTPException(status_code=400, detail="এপিআই কী-র ফরম্যাট ঠিক নয় (AIza... দিয়ে শুরু হয়)")
+        raise HTTPException(status_code=400, detail="এপিআই কী-তে স্পেস/নতুন লাইন বা অদ্ভুত অক্ষর আছে, অথবা খুব ছোট। শুধু কী-টা কপি করে বসান")
     await set_key(key)
     KEY_STATS.update(calls=0, ok=0, failed=0, last_status=None, last_at=None, last_error="")
     return await _key_status()
