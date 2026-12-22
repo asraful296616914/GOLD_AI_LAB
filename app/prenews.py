@@ -1,15 +1,17 @@
-"""Demo pre-news signal (CPI / PPI / NFP) for gold. A guess, not a proven edge."""
+"""Demo pre-news signal for gold, for every high-impact USD release (CPI, PPI, NFP, Core PCE, GDP, FOMC ...). A guess, not a proven edge."""
 import asyncio
 import html
 import json
 import logging
 import os
+import re
 import time
 
-from fastapi import APIRouter
+import httpx
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from app import analyst, ffcal, notify
+from app import analyst, ffcal, gkeys, notify
 
 logger = logging.getLogger("gold-ai-lab.prenews")
 router = APIRouter()
@@ -17,14 +19,91 @@ KEY = "prenews_signals"
 
 
 def upcoming(now):
-    """USD CPI/PPI/NFP releases, grouped by release time."""
+    """All high-impact USD releases (CPI, PPI, NFP, Core PCE, GDP, FOMC ...), grouped by release time."""
     groups = {}
     for e in ffcal.STATE["events"]:
-        t = e["title"]
-        wanted = ("CPI" in t or "PPI" in t or "Non-Farm Employment" in t) and "ADP" not in t
-        if e["currency"] == "USD" and wanted and e["time"] > now:
+        if e["currency"] == "USD" and e["impact"] == "HIGH" and e["time"] > now:
             groups.setdefault(e["time"], []).append(e)
     return groups
+
+
+# ---------------------------------------------------------------- own Gemini key (news signals only)
+# Saved from the admin panel. When set, the news signal uses ONLY this key: no other part of the app reads it,
+# and the news signal never touches the shared GEMINI_API_KEY pool. When not set, the shared pool is used as before.
+KEY_NAME = "prenews_gemini_key"
+KEY_RE = re.compile(r"^AIza[0-9A-Za-z_-]{30,60}$")
+SETTINGS_DDL = "CREATE TABLE IF NOT EXISTS ai_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+KEY_STATS = {"calls": 0, "ok": 0, "failed": 0, "last_status": None, "last_at": None, "last_error": ""}
+KEY_TEST = {"at": 0.0}
+
+
+def _sg():
+    from app import signals as sg
+
+    return sg
+
+
+async def get_key():
+    sg = _sg()
+    try:
+        await asyncio.to_thread(sg.db_exec, SETTINGS_DDL)
+        rows = await asyncio.to_thread(sg.db_rows, "SELECT value FROM ai_settings WHERE key = :k", {"k": KEY_NAME})
+        return (rows[0]["value"] or "").strip() if rows else ""
+    except Exception:
+        logger.warning("Could not load the news-signal API key")
+        return ""
+
+
+async def set_key(value):
+    sg = _sg()
+    await asyncio.to_thread(sg.db_exec, SETTINGS_DDL)
+    await asyncio.to_thread(
+        sg.db_exec,
+        "INSERT INTO ai_settings (key, value) VALUES (:k, :v) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        {"k": KEY_NAME, "v": value},
+    )
+
+
+def _note(status, reason=""):
+    KEY_STATS["calls"] += 1
+    KEY_STATS["last_status"] = status
+    KEY_STATS["last_at"] = int(time.time())
+    if status == 200:
+        KEY_STATS["ok"] += 1
+        KEY_STATS["last_error"] = ""
+    else:
+        KEY_STATS["failed"] += 1
+        KEY_STATS["last_error"] = str(reason)[:300]
+
+
+async def gemini_with_key(body, key):
+    """One Gemini call with ONLY the news-signal key. Returns (result, error) like analyst.gemini_post."""
+    sg = _sg()
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+    error = "Gemini উত্তর দেয়নি"
+    try:
+        async with httpx.AsyncClient(timeout=70) as client:
+            for model in sg.gemini_candidates():
+                response = await client.post(sg.GEMINI_URL.format(model=model), headers=headers, json=body)
+                code = response.status_code
+                _note(code, "" if code == 200 else f"{model}: " + " ".join(response.text.split())[:240])
+                if code == 200:
+                    try:
+                        candidate = response.json()["candidates"][0]
+                        text = "".join(p.get("text", "") for p in candidate["content"]["parts"] if not p.get("thought"))
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        error = "Gemini উত্তর পড়া যায়নি"
+                        continue
+                    return {"text": text, "model": model, "grounded": bool(candidate.get("groundingMetadata"))}, None
+                if code in (401, 403) or (code == 400 and "API_KEY_INVALID" in response.text):
+                    return None, f"নিউজ সিগন্যালের এপিআই কী গ্রহণ করছে না ({code})"
+                error = f"{model}: HTTP {code}"
+                if code not in (404, 429) and code < 500:
+                    break
+    except httpx.HTTPError as exc:
+        error = f"সংযোগ/টাইমআউট ({type(exc).__name__})"
+        _note(None, error)
+    return None, error
 
 
 async def make_signal(ts, events):
@@ -36,15 +115,19 @@ async def make_signal(ts, events):
         "gold_h1_closes": [round(c["close"], 2) for c in h1[-48:]],
     }
     prompt = (
-        "Search the web for leading indicators (ADP, jobless claims, ISM prices, oil), analyst previews "
-        "and written podcast summaries about this US release. With the gold price trend, guess gold's direction "
+        "Search the web for relevant leading indicators, analyst previews and written podcast summaries about this "
+        "US release (for example ADP, jobless claims, ISM, oil, Fed commentary). With the gold price trend, guess gold's direction "
         "in the 15 minutes after release. Say NO_TRADE if evidence is mixed. Never invent facts. "
         'Return ONLY JSON: {"direction":"UP|DOWN|NO_TRADE","confidence":0-100,"reason_bn":"2 short Bengali sentences"}\n'
         + json.dumps(data)
     )
     body = {"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
             "generationConfig": {"temperature": 0.2}}
-    result, error = await analyst.gemini_post(body)
+    key = await get_key()
+    if key:
+        result, error = await gemini_with_key(body, key)
+    else:
+        result, error = await analyst.gemini_post(body)
     if not result or not result["grounded"]:
         logger.warning("pre-news signal skipped: %s", error or "no web search")
         return None
@@ -151,3 +234,48 @@ async def page():
     from app import main as m
 
     return FileResponse(m.FRONTEND_DIR / "prenews.html")
+
+
+# ---------------------------------------------------------------- admin: news-signal API key
+async def _key_status():
+    key = await get_key()
+    return {"configured": bool(key), "hint": key[-4:] if key else "", **KEY_STATS}
+
+
+@router.post("/api/admin/prenews-key")
+async def prenews_key_status(request: Request):
+    gkeys._check_admin(await gkeys._payload(request))
+    return await _key_status()
+
+
+@router.post("/api/admin/prenews-key/save")
+async def prenews_key_save(request: Request):
+    payload = await gkeys._payload(request)
+    gkeys._check_admin(payload)
+    key = str(payload.get("api_key", "")).strip()
+    if not KEY_RE.match(key):
+        raise HTTPException(status_code=400, detail="এপিআই কী-র ফরম্যাট ঠিক নয় (AIza... দিয়ে শুরু হয়)")
+    await set_key(key)
+    KEY_STATS.update(calls=0, ok=0, failed=0, last_status=None, last_at=None, last_error="")
+    return await _key_status()
+
+
+@router.post("/api/admin/prenews-key/clear")
+async def prenews_key_clear(request: Request):
+    gkeys._check_admin(await gkeys._payload(request))
+    await set_key("")
+    return await _key_status()
+
+
+@router.post("/api/admin/prenews-key/test")
+async def prenews_key_test(request: Request):
+    gkeys._check_admin(await gkeys._payload(request))
+    key = await get_key()
+    if not key:
+        raise HTTPException(status_code=400, detail="আগে এপিআই কী সেভ করুন")
+    if time.time() - KEY_TEST["at"] < 10:
+        raise HTTPException(status_code=429, detail="কয়েক সেকেন্ড পরে আবার চেষ্টা করুন")
+    KEY_TEST["at"] = time.time()
+    body = {"contents": [{"parts": [{"text": "Reply with the single word OK."}]}], "generationConfig": {"temperature": 0}}
+    result, error = await gemini_with_key(body, key)
+    return {"ok": bool(result), "error": error, "model": (result or {}).get("model")}
