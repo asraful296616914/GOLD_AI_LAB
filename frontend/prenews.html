@@ -29,7 +29,7 @@ async function load(){
     const r=await fetch('/api/ai/prenews'); if(!r.ok) throw 0;
     const d=await r.json(), n=$('next'), s=$('sig'); n.textContent=''; s.textContent='';
     const done=new Set(d.signals.map(x=>x.time));
-    const keyName=v=>v==='dedicated'?'আলাদা (নিউজ সিগন্যাল)':'শেয়ার্ড';
+    const keyName=v=>v==='dedicated'?'আলাদা (নিউজ সিগন্যাল)':v==='dedicated+shared'?'আলাদা, তারপর শেয়ার্ড পুল':'শেয়ার্ড পুল';
     d.next.forEach(x=>{const a=add(n,'article','');add(a,'b',x.title);add(a,'p',when(x.time));
       if(done.has(x.time)) add(a,'small','✅ প্রেডিকশন প্রকাশ হয়েছে');
       else if(x.tries&&x.error){add(a,'small',`⚠️ ${x.tries} বার চেষ্টা হয়েছে, সিগন্যাল বানানো যায়নি`,'down');add(a,'p','কারণ: '+x.error);
