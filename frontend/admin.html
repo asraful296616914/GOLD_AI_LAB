@@ -226,7 +226,7 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
     newsPost("/test").then(function (x) {
       if (x.r.status === 403) return out(x.d.detail);
       if (!x.r.ok) { $("news-msg").textContent = x.d.detail || "কাজ হয়নি"; return; }
-      $("news-msg").textContent = x.d.ok ? "✅ কী ঠিক আছে (" + x.d.model + ")" : "❌ " + x.d.error;
+      $("news-msg").textContent = x.d.ok ? "✅ কী আর ওয়েব সার্চ দুটোই ঠিক আছে (" + x.d.model + ")" : "❌ " + x.d.error;
       loadNews();
     }).catch(newsFail);
   });
