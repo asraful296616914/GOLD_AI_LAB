@@ -139,14 +139,25 @@ async def make_signal(ts, events):
     body = {"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
             "generationConfig": {"temperature": 0.2}}
     key = await get_key()
-    LAST_TRY.update(reason="", via="dedicated" if key else "shared")
-    if key:
+    LAST_TRY.update(reason="", via="shared")
+    notes = []
+    result = None
+    if key:  # own news-signal key first
+        LAST_TRY["via"] = "dedicated"
         result, error = await gemini_with_key(body, key)
-    else:
+        if not result or not result["grounded"]:
+            notes.append("আলাদা কী: " + (_explain(error) if not result else "ওয়েব সার্চ করেনি"))
+            logger.warning("pre-news: own key failed (%s), trying the shared key pool", error or "no web search")
+            result = None
+    if result is None:  # then the shared Gemini key pool
+        LAST_TRY["via"] = "dedicated+shared" if key else "shared"
         result, error = await analyst.gemini_post(body)
+        if result and result["grounded"]:
+            LAST_TRY["via"] = "shared"
     if not result or not result["grounded"]:
-        LAST_TRY["reason"] = _explain(error) if not result else "Gemini ওয়েব সার্চ করেনি (সার্চ ছাড়া উত্তর দিয়েছে)"
-        logger.warning("pre-news signal skipped (%s key): %s", LAST_TRY["via"], error or "no web search")
+        notes.append("শেয়ার্ড কী পুল: " + (_explain(error) if not result else "ওয়েব সার্চ করেনি"))
+        LAST_TRY["reason"] = " | ".join(notes)
+        logger.warning("pre-news signal skipped (%s): %s", LAST_TRY["via"], LAST_TRY["reason"])
         return None
     p = analyst.parse_json(result["text"]) or {}
     if p.get("direction") not in ("UP", "DOWN", "NO_TRADE"):
