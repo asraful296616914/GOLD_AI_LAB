@@ -16,6 +16,21 @@ from app import analyst, ffcal, gkeys, notify
 logger = logging.getLogger("gold-ai-lab.prenews")
 router = APIRouter()
 KEY = "prenews_signals"
+WINDOW_START = 3600  # start trying 60 minutes before the release
+WINDOW_END = 900     # keep retrying (every 5 minutes) until 15 minutes before the release
+ATTEMPTS = {}        # release time -> what happened, shown on the page
+LAST_TRY = {"reason": "", "via": ""}
+
+
+def _explain(error):
+    e = str(error or "")
+    if "429" in e:
+        return "Gemini কোটা শেষ (HTTP 429)"
+    if "গ্রহণ করছে না" in e or "401" in e or "403" in e:
+        return "এপিআই কী কাজ করছে না (ভুল বা বন্ধ)"
+    if "টাইমআউট" in e or "সংযোগ" in e:
+        return "Gemini-র সাথে সংযোগ/টাইমআউট"
+    return e[:160] or "অজানা কারণ"
 
 
 def upcoming(now):
@@ -124,15 +139,18 @@ async def make_signal(ts, events):
     body = {"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
             "generationConfig": {"temperature": 0.2}}
     key = await get_key()
+    LAST_TRY.update(reason="", via="dedicated" if key else "shared")
     if key:
         result, error = await gemini_with_key(body, key)
     else:
         result, error = await analyst.gemini_post(body)
     if not result or not result["grounded"]:
-        logger.warning("pre-news signal skipped: %s", error or "no web search")
+        LAST_TRY["reason"] = _explain(error) if not result else "Gemini ওয়েব সার্চ করেনি (সার্চ ছাড়া উত্তর দিয়েছে)"
+        logger.warning("pre-news signal skipped (%s key): %s", LAST_TRY["via"], error or "no web search")
         return None
     p = analyst.parse_json(result["text"]) or {}
     if p.get("direction") not in ("UP", "DOWN", "NO_TRADE"):
+        LAST_TRY["reason"] = "Gemini-র উত্তর পড়া যায়নি"
         return None
     return {"time": ts, "title": ", ".join(e["title"] for e in events), "direction": p["direction"],
             "confidence": p.get("confidence"), "reason": str(p.get("reason_bn", ""))[:400],
@@ -193,14 +211,29 @@ async def tick():
     saved = await ffcal.kv_get(KEY) or []
     now = int(time.time())
     done = {s["time"] for s in saved}
+    for old in [t for t in ATTEMPTS if t < now - 2 * 86400]:
+        del ATTEMPTS[old]
     for ts, events in upcoming(now).items():
-        # locked once, 30-60 minutes before release
-        if ts not in done and 1800 <= ts - now <= 3600:
+        # locked once; tried every 5 minutes from 60 until 15 minutes before release
+        if ts in done or not (WINDOW_END <= ts - now <= WINDOW_START):
+            continue
+        st = ATTEMPTS.setdefault(ts, {"title": ", ".join(e["title"] for e in events), "tries": 0, "error": "", "last_at": None, "via": ""})
+        st["tries"] += 1
+        st["last_at"] = now
+        try:
             sig = await make_signal(ts, events)
-            if sig and sig["locked_at"] <= ts - 1500:
-                saved.append(sig)
-                await ffcal.kv_set(KEY, saved[-200:])
-                await push(sig)
+            reason = LAST_TRY["reason"]
+        except Exception as exc:
+            logger.exception("pre-news signal failed")
+            sig, reason = None, f"ডেটা আনতে সমস্যা ({type(exc).__name__})"
+        st["via"] = LAST_TRY["via"]
+        if sig and sig["locked_at"] <= ts - 600:
+            saved.append(sig)
+            st["error"] = ""
+            await ffcal.kv_set(KEY, saved[-200:])
+            await push(sig)
+        else:
+            st["error"] = reason or "সিগন্যাল সময়মতো তৈরি হয়নি"
     for s in saved:
         if s["result"] is None and now > s["time"] + 1200:
             await score(s)
@@ -224,9 +257,16 @@ async def prenews():
     saved = await ffcal.kv_get(KEY) or []
     wins = sum(s["result"] == "WIN" for s in saved)
     total = wins + sum(s["result"] == "LOSS" for s in saved)
-    nxt = [{"time": t, "title": ", ".join(e["title"] for e in ev)}
-           for t, ev in sorted(upcoming(int(time.time())).items())]
-    return {"signals": saved[::-1][:30], "next": nxt, "wins": wins, "total": total}
+    now = int(time.time())
+    done = {s["time"] for s in saved}
+    nxt = []
+    for t, ev in sorted(upcoming(now).items()):
+        a = ATTEMPTS.get(t) or {}
+        nxt.append({"time": t, "title": ", ".join(e["title"] for e in ev), "tries": a.get("tries", 0),
+                    "error": a.get("error", ""), "last_at": a.get("last_at"), "via": a.get("via", "")})
+    missed = [{"time": t, "title": a["title"], "tries": a["tries"], "error": a["error"], "via": a["via"]}
+              for t, a in sorted(ATTEMPTS.items()) if t <= now < t + 6 * 3600 and t not in done and a["tries"]]
+    return {"signals": saved[::-1][:30], "next": nxt, "missed": missed, "wins": wins, "total": total}
 
 
 @router.get("/prenews", include_in_schema=False)
@@ -276,6 +316,10 @@ async def prenews_key_test(request: Request):
     if time.time() - KEY_TEST["at"] < 10:
         raise HTTPException(status_code=429, detail="কয়েক সেকেন্ড পরে আবার চেষ্টা করুন")
     KEY_TEST["at"] = time.time()
-    body = {"contents": [{"parts": [{"text": "Reply with the single word OK."}]}], "generationConfig": {"temperature": 0}}
+    # same kind of call as the real signal (with Google Search), so the test shows the real problem
+    body = {"contents": [{"parts": [{"text": "Search the web and tell me today's date in one short sentence."}]}],
+            "tools": [{"google_search": {}}], "generationConfig": {"temperature": 0}}
     result, error = await gemini_with_key(body, key)
-    return {"ok": bool(result), "error": error, "model": (result or {}).get("model")}
+    if result and not result["grounded"]:
+        error = "কী চলছে, কিন্তু Gemini ওয়েব সার্চ করেনি"
+    return {"ok": bool(result and result["grounded"]), "error": _explain(error) if error else "", "model": (result or {}).get("model")}
