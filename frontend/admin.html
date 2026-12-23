@@ -67,7 +67,7 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
     <button class="alt" id="clear" type="button" style="margin-top:8px">চ্যাট মুছুন</button>
   </div>
   <div id="tab-news" hidden>
-    <div class="card muted">নিউজ সিগন্যালের (CPI, NFP, Core PCE, GDP ইত্যাদি) আলাদা Gemini এপিআই কী। কী সেভ করলে শুধু নিউজ সিগন্যাল এটা ব্যবহার করবে, সাইটের আর কোনো অংশ এটা ছোঁবে না, আর নিউজ সিগন্যালও অন্য কী নেবে না। কী না থাকলে আগের মতো শেয়ার্ড কী চলবে।</div>
+    <div class="card muted">নিউজ সিগন্যালের (CPI, NFP, Core PCE, GDP ইত্যাদি) আলাদা Gemini এপিআই কী। কী সেভ করলে নিউজ সিগন্যাল আগে এটা চেষ্টা করবে (সাইটের আর কোনো অংশ এটা ছোঁবে না)। এটা ব্যর্থ হলে শেয়ার্ড Gemini কী পুলের কী-গুলো দিয়ে চেষ্টা করবে।</div>
     <div class="card" id="news-state"></div>
     <input id="news-key" type="password" autocomplete="off" placeholder="Gemini API কী বসান">
     <button id="news-save" type="button" style="margin-bottom:8px">কী সেভ করুন</button>
@@ -201,7 +201,7 @@ textarea{font:inherit;width:100%;border-radius:10px;border:1px solid #223047;pad
     var box = $("news-state"), top = el("div", "row");
     box.textContent = "";
     top.appendChild(el("b", "", d.configured ? "আলাদা কী · …" + d.hint : "আলাদা কী নেই"));
-    top.appendChild(el("span", d.configured ? "ok" : "warn", d.configured ? "শুধু নিউজ সিগন্যালে চলছে" : "শেয়ার্ড কী চলছে"));
+    top.appendChild(el("span", d.configured ? "ok" : "warn", d.configured ? "আগে এই কী, তারপর শেয়ার্ড পুল" : "শেয়ার্ড কী চলছে"));
     box.appendChild(top);
     box.appendChild(el("div", "muted", "কল " + d.calls + " · সফল " + d.ok + " · ব্যর্থ " + d.failed
       + (d.last_at ? " · শেষ ব্যবহার " + new Date(d.last_at * 1000).toLocaleTimeString("bn-BD") : "") + " (শেষ রিস্টার্ট/সেভের পরের হিসাব)"));
