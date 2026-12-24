@@ -65,10 +65,10 @@ select{background:#0f1626;color:var(--text);border:1px solid var(--line);border-
     <select id="mkt-res"><option value="5" selected>M5</option><option value="15">M15</option><option value="60">H1</option></select>
     <label class="muted"><input type="checkbox" id="mkt-main" checked> মূল ট্রেডের লাইন (এন্ট্রি / SL / TP)</label>
     <label class="muted"><input type="checkbox" id="mkt-lab"> ল্যাব ট্রেডের লাইন</label>
-    <span class="muted" id="mkt-note"></span>
+    <span class="muted" id="mkt-note"></span> <span class="muted" id="mkt-live"></span>
   </div>
   <div id="mkt-chart" style="height:360px;border:1px solid var(--line);border-radius:10px;overflow:hidden"></div>
-  <div class="muted" style="margin-top:6px">চার্টের সময় বাংলাদেশ সময়ে। তীরচিহ্ন = চলমান ট্রেডের এন্ট্রি (সোনালি ★ = মূল, ধূসর = ল্যাব)। প্রতি ৩০ সেকেন্ডে নতুন হয়।</div>
+  <div class="muted" style="margin-top:6px">চার্টের সময় বাংলাদেশ সময়ে। তীরচিহ্ন = চলমান ট্রেডের এন্ট্রি (সোনালি ★ = মূল, ধূসর = ল্যাব)। দাম ও চলমান ক্যান্ডেল হোম পেজের মতো সরাসরি (WebSocket) আপডেট হয়; ট্রেডের তালিকা প্রতি ১৫ সেকেন্ডে নতুন হয়।</div>
   <div class="scroll" style="margin-top:10px"><table><thead><tr>
     <th>সময়</th><th>কৌশল</th><th>TF</th><th>দিক</th><th>তালিকা</th><th>এন্ট্রি</th><th>SL</th><th>TP</th><th>এখন (R)</th>
   </tr></thead><tbody id="open-rows"><tr><td colspan="9" class="muted">লোড হচ্ছে...</td></tr></tbody></table></div>
@@ -245,6 +245,7 @@ async function load() {
 // ---------------------------------------------------------------- live market card + chart
 const BD_SHIFT = 6 * 3600;
 let mChart = null, mSeries = null, mLines = [], mFirst = true;
+let mBars = [], mOpen = [], mAll = [], mRes = 300, mLast = null, mLiveAt = 0, mLiveLast = null, mLiveTs = 0, mPaintAt = 0, mSock = null, mRetry = null;
 function initMarketChart() {
   if (mChart) return true;
   if (!window.LightweightCharts) {
@@ -314,8 +315,10 @@ async function loadMarket() {
     const bars = (hist.bars || []).map((b) => ({ time: b.time + BD_SHIFT, open: b.open, high: b.high, low: b.low, close: b.close }));
     const last = bars.length ? bars[bars.length - 1].close : null;
     const open = sg.signals.filter((s) => s.status === "OPEN");
-    renderMarketStats(open, sg.signals, last);
-    renderOpenTrades(open, last);
+    mBars = bars; mOpen = open; mAll = sg.signals; mRes = Number(res) * 60;
+    mLast = (Date.now() - mLiveAt < 5000 && mLiveLast != null) ? mLiveLast : last;
+    renderMarketStats(open, sg.signals, mLast);
+    renderOpenTrades(open, mLast);
     if (initMarketChart() && bars.length) {
       mSeries.setData(bars);
       drawTradeOverlay(open, bars, Number(res) * 60);
@@ -330,7 +333,55 @@ $("mkt-res").addEventListener("change", () => { mFirst = true; loadMarket(); });
 $("mkt-main").addEventListener("change", loadMarket);
 $("mkt-lab").addEventListener("change", loadMarket);
 loadMarket();
-setInterval(loadMarket, 30000);
+setInterval(loadMarket, 15000);
+
+// ---- live price over the same /ws/market WebSocket the home page uses
+function liveStatus(text, ok) { const e = $("mkt-live"); e.textContent = text; e.style.color = ok ? "var(--green)" : "var(--gold)"; }
+function onLivePrice(message) {
+  const price = Number(message.price) * Math.pow(10, Number(message.exponent));
+  const ts = Math.floor(Number(message.timestampUs) / 1e6);
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(ts) || ts <= 0) return;
+  if (ts < mLiveTs) return;
+  mLiveTs = ts; mLiveLast = price; mLiveAt = Date.now(); mLast = price;
+  if (mSeries && mBars.length) {
+    const t = Math.floor(ts / mRes) * mRes + BD_SHIFT, last = mBars[mBars.length - 1];
+    if (t === last.time) {
+      last.high = Math.max(last.high, price); last.low = Math.min(last.low, price); last.close = price; mSeries.update(last);
+    } else if (t > last.time) {
+      const bar = { time: t, open: price, high: price, low: price, close: price }; mBars.push(bar); mSeries.update(bar);
+    }
+  }
+  if (Date.now() - mPaintAt > 1000) { mPaintAt = Date.now(); renderMarketStats(mOpen, mAll, price); renderOpenTrades(mOpen, price); }
+}
+function connectLive() {
+  if (mSock && (mSock.readyState === WebSocket.OPEN || mSock.readyState === WebSocket.CONNECTING)) return;
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  liveStatus("● সংযোগ হচ্ছে...", false);
+  let sock;
+  try { sock = new WebSocket(proto + "//" + location.host + "/ws/market"); } catch (e) { liveStatus("● লাইভ সংযোগ নেই", false); return; }
+  mSock = sock;
+  sock.onmessage = (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (m.type === "price") { liveStatus("● লাইভ", true); onLivePrice(m); }
+    else if (m.type === "error") liveStatus("● লাইভ ফিড ত্রুটি: " + (m.message || ""), false);
+  };
+  sock.onclose = () => {
+    if (mSock === sock) mSock = null;
+    liveStatus("● লাইভ বন্ধ, আবার সংযোগ হচ্ছে...", false);
+    clearTimeout(mRetry);
+    if (document.visibilityState !== "hidden") mRetry = setTimeout(connectLive, 4000);
+  };
+  sock.onerror = () => { try { sock.close(); } catch (e) { /* already closed */ } };
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    clearTimeout(mRetry);
+    if (mSock) { const s = mSock; mSock = null; s.onclose = null; s.close(); }
+    liveStatus("", false);
+  } else { connectLive(); loadMarket(); }
+});
+setInterval(() => { if (mSock && mLiveAt && Date.now() - mLiveAt > 15000) liveStatus("● দাম আসছে না...", false); }, 5000);
+connectLive();
 $("filter").addEventListener("change", renderStrategies);
 load();
 setInterval(load, 60000);
