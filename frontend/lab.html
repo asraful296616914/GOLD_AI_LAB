@@ -44,6 +44,21 @@ select{background:#0f1626;color:var(--text);border:1px solid var(--line);border-
 </header>
 <div class="muted" id="status">লোড হচ্ছে...</div>
 
+<div class="card" id="why"><h2>কেন সিগন্যাল মূল তালিকায় আসছে না? (আটকে যাওয়া সিগন্যাল)</h2>
+  <div class="muted" id="why-sum">লোড হচ্ছে...</div>
+  <div id="why-bars" style="margin:12px 0"></div>
+  <div class="muted" id="why-diag"></div>
+  <div class="muted" style="margin-top:6px">মূল তালিকা = টেলিগ্রামে যাওয়া সিগন্যাল। আটকে যাওয়াগুলো বাদ যায় না, ল্যাবে ভার্চুয়াল ট্রেড হিসেবে চলে। একটা সিগন্যালে একাধিক কারণ থাকতে পারে, তাই নিচের সংখ্যাগুলো যোগ করলে মোটের বেশি হতে পারে।</div>
+  <div style="margin:10px 0 8px"><select id="why-filter">
+    <option value="all">সব আটকে যাওয়া সিগন্যাল</option>
+    <option value="APPROVE">AI হ্যাঁ বলেছিল, তবু আটকেছে</option>
+    <option value="REJECT">AI না বলেছে</option>
+  </select></div>
+  <div class="scroll"><table><thead><tr><th>সময় (BD)</th><th>কৌশল</th><th>TF</th><th>দিক</th><th>AI</th><th>কারণ</th></tr></thead>
+  <tbody id="why-rows"><tr><td colspan="6" class="muted">লোড হচ্ছে...</td></tr></tbody></table></div>
+</div>
+
+
 <div class="card"><h2>মার্কেট (লাইভ): এখন কতগুলো ট্রেড চলছে</h2>
   <div class="grid" id="mkt-stats"></div>
   <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0 8px">
@@ -319,6 +334,73 @@ setInterval(loadMarket, 30000);
 $("filter").addEventListener("change", renderStrategies);
 load();
 setInterval(load, 60000);
+</script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  const REASONS = [
+    ["AI হ্যাঁ/মিডিয়াম বলেছিল, তবু আটকেছে", (r) => r.ai_verdict === "APPROVE", "var(--green)"],
+    ["AI না বলেছে", (r) => r.ai_verdict === "REJECT", "var(--red)"],
+    ["বিরতি/দৈনিক সীমার নিয়মে শুধু লগ", (r) => /দৈনিক সীমা/.test(r.lab_note || ""), "var(--gold)"],
+    ["যথেষ্ট কৌশল একমত নয়", (r) => /একমত নয়/.test(r.lab_note || ""), "var(--gold)"],
+    ["AI যাচাই হয়নি (লিমিট/ত্রুটি)", (r) => /যাচাই হয়নি/.test(r.lab_note || ""), "var(--gold)"],
+    ["কৌশল ল্যাবের যোগ্যতা পায়নি", (r) => /ল্যাবে আছে/.test(r.lab_note || ""), "var(--gold)"],
+  ];
+  let rows = [];
+  async function getJ(url) { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error(url + " " + r.status); return r.json(); }
+  function when(ts) {
+    return new Date(ts * 1000).toLocaleString("bn-BD", { timeZone: "Asia/Dhaka", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+  }
+  function drawRows() {
+    const f = $("why-filter").value, body = $("why-rows");
+    body.textContent = "";
+    const list = rows.filter((r) => f === "all" || r.ai_verdict === f).slice(0, 40);
+    if (!list.length) { const tr = el("tr"), td = el("td", "muted", "এই ধরনের কোনো সিগন্যাল নেই"); td.colSpan = 6; tr.appendChild(td); body.appendChild(tr); return; }
+    list.forEach((r) => {
+      const tr = el("tr");
+      tr.appendChild(el("td", "", when(r.created_at)));
+      tr.appendChild(el("td", "", r.strategy));
+      tr.appendChild(el("td", "", r.timeframe));
+      const d = el("td"); d.appendChild(el("span", "badge " + r.direction, r.direction)); tr.appendChild(d);
+      const a = el("td"); a.appendChild(el("span", "badge " + (r.ai_verdict === "APPROVE" ? "WIN" : r.ai_verdict === "REJECT" ? "LOSS" : "LAB"),
+        r.ai_verdict === "APPROVE" ? "হ্যাঁ" : r.ai_verdict === "REJECT" ? "না" : "—")); tr.appendChild(a);
+      tr.appendChild(el("td", "wrap", (r.lab_note || "").slice(0, 240)));
+      body.appendChild(tr);
+    });
+  }
+  function drawBars(lab) {
+    const box = $("why-bars"); box.textContent = "";
+    REASONS.forEach(([label, test, color]) => {
+      const n = lab.filter(test).length, pct = lab.length ? Math.round((n / lab.length) * 100) : 0;
+      const row = el("div", "", ""); row.style.margin = "6px 0";
+      const top = el("div", "muted", label + " · " + n + "টি (" + pct + "%)");
+      const bar = el("div"); bar.style.cssText = "height:8px;border-radius:6px;background:#0b1220;border:1px solid var(--line);overflow:hidden";
+      const fill = el("div"); fill.style.cssText = "height:100%;width:" + pct + "%;background:" + color;
+      bar.appendChild(fill); row.appendChild(top); row.appendChild(bar); box.appendChild(row);
+    });
+  }
+  async function load() {
+    try {
+      const [labRes, mainRes, st] = await Promise.all([
+        getJ("/api/ai/signals?limit=200&track=LAB"), getJ("/api/ai/signals?limit=200&track=MAIN"), getJ("/api/ai/status")]);
+      rows = labRes.signals || [];
+      if (!rows.length) { $("why-sum").textContent = "এখনো কোনো আটকে যাওয়া সিগন্যাল নেই।"; return; }
+      const oldest = rows[rows.length - 1].created_at, hours = Math.max(1, Math.round((Date.now() / 1000 - oldest) / 3600));
+      const mainN = (mainRes.signals || []).filter((r) => r.created_at >= oldest).length;
+      const approved = rows.filter((r) => r.ai_verdict === "APPROVE").length;
+      $("why-sum").textContent = "গত প্রায় " + hours + " ঘণ্টায় " + rows.length + "টা সিগন্যাল তৈরি হয়ে আটকে গেছে, মূল তালিকায় গেছে " + mainN
+        + "টা। এর মধ্যে AI যেগুলোতে হ্যাঁ বলেছিল কিন্তু নিয়মে আটকেছে: " + approved + "টা।";
+      drawBars(rows);
+      const dg = st.last_diag;
+      $("why-diag").textContent = dg ? "শেষ স্ক্যান (" + when(dg.at) + "): কৌশলগুলো " + (dg.raw_signals || 0) + "টা সিগন্যাল দিয়েছে, "
+        + (dg.skipped_duplicate_open_signal || 0) + "টা আগে থেকে খোলা একই ট্রেডের নকল ছিল, নতুন মূল সিগন্যাল তৈরি হয়েছে " + ((dg.created || []).length) + "টা।" : "";
+      drawRows();
+    } catch (e) { $("why-sum").textContent = "ডেটা আনা যায়নি, একটু পরে আবার চেষ্টা হবে"; }
+  }
+  $("why-filter").addEventListener("change", drawRows);
+  load(); setInterval(load, 60000);
+})();
 </script>
 </body>
 </html>
